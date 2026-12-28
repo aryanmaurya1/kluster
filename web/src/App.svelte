@@ -1,0 +1,735 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import AppIcon from './lib/AppIcon.svelte';
+  import CommandPalette from './lib/CommandPalette.svelte';
+  import ServiceInspector from './lib/ServiceInspector.svelte';
+  import {
+    fetchDashboard,
+    subscribeDashboardEvents,
+    type App,
+    type BookmarkGroup,
+    type DashboardState,
+  } from './lib/api';
+  import { applyTheme, getInitialTheme, type Theme } from './lib/theme';
+
+  const NEW_TAB_KEY = 'kluster-open-new-tab';
+  const HIDE_OFFLINE_KEY = 'kluster-hide-offline';
+
+  let theme = $state<Theme>(getInitialTheme());
+  let openInNewTab = $state<boolean>(localStorage.getItem(NEW_TAB_KEY) !== 'false');
+  let hideOffline = $state<boolean>(localStorage.getItem(HIDE_OFFLINE_KEY) === 'true');
+  let dashboard = $state<DashboardState | null>(null);
+  let loading = $state(true);
+  let error = $state('');
+  let sseConnected = $state(false);
+  let query = $state('');
+  let paletteOpen = $state(false);
+  let inspectedAppId = $state<string | null>(null);
+  let now = $state(new Date());
+  let searchInput = $state<HTMLInputElement | null>(null);
+
+  let inspectedApp = $derived.by(() => {
+    if (!inspectedAppId || !dashboard) return null;
+    return dashboard.apps.find((a) => a.id === inspectedAppId) ?? null;
+  });
+
+  function toggleTheme() {
+    theme = theme === 'light' ? 'dark' : 'light';
+    applyTheme(theme);
+  }
+
+  function toggleLinkTarget() {
+    openInNewTab = !openInNewTab;
+    localStorage.setItem(NEW_TAB_KEY, String(openInNewTab));
+  }
+
+  function toggleHideOffline() {
+    hideOffline = !hideOffline;
+    localStorage.setItem(HIDE_OFFLINE_KEY, String(hideOffline));
+  }
+
+  function greetingForHour(hour: number): string {
+    if (hour < 12) return 'Good morning';
+    if (hour < 18) return 'Good afternoon';
+    return 'Good evening';
+  }
+
+  let formattedMetaDate = $derived(
+    now
+      .toLocaleDateString(undefined, {
+        weekday: 'long',
+        month: 'short',
+        day: 'numeric',
+      })
+      .toUpperCase()
+  );
+
+  let formattedTime = $derived(
+    now.toLocaleTimeString(undefined, {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    })
+  );
+
+  let allApps = $derived(dashboard?.apps ?? []);
+  let allBookmarks = $derived(dashboard?.bookmarks ?? []);
+  let normalizedQuery = $derived(query.trim().toLowerCase());
+
+  let filteredApps = $derived.by(() => {
+    return allApps.filter((app) => {
+      if (hideOffline && app.status === 'down') return false;
+      if (!normalizedQuery) return true;
+      return [
+        app.name,
+        app.group,
+        app.displayUrl,
+        app.description ?? '',
+        app.namespace ?? '',
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(normalizedQuery);
+    });
+  });
+
+  let groupedApps = $derived.by(() => {
+    const groups = new Map<string, App[]>();
+    for (const app of filteredApps) {
+      const key = app.group || 'Applications';
+      const list = groups.get(key);
+      if (list) {
+        list.push(app);
+      } else {
+        groups.set(key, [app]);
+      }
+    }
+    return Array.from(groups.entries()).map(([group, items]) => ({ group, items }));
+  });
+
+  let filteredBookmarks = $derived.by((): BookmarkGroup[] => {
+    if (!normalizedQuery) return allBookmarks;
+    return allBookmarks
+      .map((bg) => {
+        const groupMatches = bg.group.toLowerCase().includes(normalizedQuery);
+        const items = groupMatches
+          ? bg.items
+          : bg.items.filter(
+              (item) =>
+                item.name.toLowerCase().includes(normalizedQuery) ||
+                item.url.toLowerCase().includes(normalizedQuery)
+            );
+        return { group: bg.group, items };
+      })
+      .filter((bg) => bg.items.length > 0);
+  });
+
+  async function loadInitial() {
+    loading = true;
+    error = '';
+    try {
+      dashboard = await fetchDashboard();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      loading = false;
+    }
+  }
+
+  function handleGlobalKeydown(e: KeyboardEvent) {
+    const target = e.target as HTMLElement | null;
+    const isTyping =
+      target?.tagName === 'INPUT' ||
+      target?.tagName === 'TEXTAREA' ||
+      target?.isContentEditable;
+
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      paletteOpen = !paletteOpen;
+      return;
+    }
+    if (e.key === '/' && !isTyping && !paletteOpen) {
+      e.preventDefault();
+      searchInput?.focus();
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (inspectedAppId) {
+        inspectedAppId = null;
+        return;
+      }
+      if (document.activeElement === searchInput) {
+        if (query) {
+          query = '';
+        } else {
+          searchInput?.blur();
+        }
+      }
+    }
+  }
+
+  onMount(() => {
+    applyTheme(theme);
+    void loadInitial();
+
+    const unsubSSE = subscribeDashboardEvents(
+      (state) => {
+        dashboard = state;
+        loading = false;
+        error = '';
+      },
+      (connected) => {
+        sseConnected = connected;
+      }
+    );
+
+    const clockTimer = window.setInterval(() => {
+      now = new Date();
+    }, 10_000);
+
+    window.addEventListener('keydown', handleGlobalKeydown);
+
+    return () => {
+      unsubSSE();
+      window.clearInterval(clockTimer);
+      window.removeEventListener('keydown', handleGlobalKeydown);
+    };
+  });
+</script>
+
+<main class="page">
+  <header class="header">
+    <div class="header-left">
+      <div class="eyebrow">
+        <span>{formattedMetaDate} &middot; {formattedTime}</span>
+        {#if dashboard}
+          <span class="sep">&middot;</span>
+          <span class="cluster-status" title={sseConnected ? 'Live auto-discovery active' : 'Reconnecting...'}>
+            <span class={`live-dot ${sseConnected ? 'ok' : ''}`}></span>
+            {dashboard.summary.onlineApps}/{dashboard.summary.totalApps} online
+          </span>
+        {/if}
+      </div>
+      <h1>{greetingForHour(now.getHours())}</h1>
+    </div>
+
+    <div class="header-right">
+      <div class="search-box">
+        <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <circle cx="11" cy="11" r="7" />
+          <path d="M21 21l-4.35-4.35" />
+        </svg>
+        <input
+          bind:this={searchInput}
+          bind:value={query}
+          type="search"
+          placeholder="Search..."
+          aria-label="Filter applications and bookmarks"
+        />
+        <button
+          type="button"
+          class="kbd-trigger"
+          onclick={() => (paletteOpen = true)}
+          title="Command Palette (Cmd/Ctrl+K)"
+        >
+          ⌘K
+        </button>
+      </div>
+
+      <div class="toolbar">
+        <button
+          type="button"
+          class={`tool-btn ${hideOffline ? 'is-on' : ''}`}
+          onclick={toggleHideOffline}
+          aria-label={hideOffline ? 'Showing online services only' : 'Showing all services'}
+          title={hideOffline ? 'Online only (click to show offline)' : 'Show online only'}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          class={`tool-btn ${openInNewTab ? 'is-on' : ''}`}
+          onclick={toggleLinkTarget}
+          aria-label={openInNewTab ? 'Links open in new tab' : 'Links open in same tab'}
+          title={openInNewTab ? 'Opening in new tab' : 'Opening in same tab'}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M7 17L17 7M9 7h8v8" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          class="tool-btn"
+          onclick={toggleTheme}
+          aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+          title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+        >
+          {#if theme === 'light'}
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+          {:else}
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+          {/if}
+        </button>
+      </div>
+    </div>
+  </header>
+
+  {#if error}
+    <div class="notice error">{error}</div>
+  {:else if loading && !dashboard}
+    <div class="notice">Loading services...</div>
+  {:else}
+    {#if groupedApps.length === 0 && filteredBookmarks.length === 0}
+      <div class="notice">
+        {#if normalizedQuery}
+          No matches for "{query}".
+        {:else if hideOffline && allApps.length > 0}
+          No online services ({allApps.length} offline hidden).
+        {:else}
+          No services discovered yet.
+        {/if}
+      </div>
+    {/if}
+
+    {#if groupedApps.length > 0}
+      <div class="sections">
+        {#each groupedApps as group (group.group)}
+          <section class="group">
+            <h2 class="section-title">{group.group}</h2>
+            <div class="apps-grid">
+              {#each group.items as app (app.id)}
+                <div class={`app-item service-card ${app.status === 'down' ? 'offline' : ''}`}>
+                  <a
+                    class="app-link"
+                    href={app.url}
+                    target={openInNewTab ? '_blank' : '_self'}
+                    rel={openInNewTab ? 'noopener noreferrer' : undefined}
+                  >
+                    <AppIcon class="service-icon" name={app.name} icon={app.icon} size="md" />
+                    <div class="app-text">
+                      <span class="app-name">{app.name}</span>
+                      <span class="app-host">{app.description || app.displayUrl}</span>
+                    </div>
+                    <span
+                      class={`dot status-${app.status}`}
+                      title={app.status === 'up'
+                        ? `Online${app.latencyMs ? ` · ${app.latencyMs}ms` : ''}`
+                        : app.status === 'down'
+                          ? 'Offline'
+                          : 'Checking'}
+                    ></span>
+                  </a>
+
+                  <button
+                    type="button"
+                    class="info-btn"
+                    title={`Inspect ${app.name}`}
+                    aria-label={`Inspect ${app.name}`}
+                    onclick={() => (inspectedAppId = app.id)}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                      <circle cx="12" cy="12" r="9" />
+                      <line x1="12" y1="16" x2="12" y2="12" />
+                      <line x1="12" y1="8" x2="12.01" y2="8" />
+                    </svg>
+                  </button>
+                </div>
+              {/each}
+            </div>
+          </section>
+        {/each}
+      </div>
+    {/if}
+
+    {#if filteredBookmarks.length > 0}
+      <section class="bookmarks">
+        <h2 class="section-title">Bookmarks</h2>
+        <div class="bookmarks-cols">
+          {#each filteredBookmarks as bg (bg.group)}
+            <div class="bm-col">
+              <h3 class="bm-group-title">{bg.group}</h3>
+              <ul class="bm-list">
+                {#each bg.items as item (item.url + item.name)}
+                  <li>
+                    <a
+                      class="bookmark-link"
+                      href={item.url}
+                      target={openInNewTab ? '_blank' : '_self'}
+                      rel={openInNewTab ? 'noopener noreferrer' : undefined}
+                    >
+                      <AppIcon class="bookmark-icon" name={item.name} icon={item.icon} size="sm" />
+                      <span>{item.name}</span>
+                    </a>
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
+  {/if}
+</main>
+
+<CommandPalette
+  open={paletteOpen}
+  apps={allApps}
+  bookmarks={allBookmarks}
+  {openInNewTab}
+  onClose={() => (paletteOpen = false)}
+  onInspect={(app) => (inspectedAppId = app.id)}
+/>
+
+<ServiceInspector
+  app={inspectedApp}
+  {openInNewTab}
+  onClose={() => (inspectedAppId = null)}
+/>
+
+<style>
+  .page {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 44px 28px 72px;
+  }
+
+  .header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 20px;
+    flex-wrap: wrap;
+    margin-bottom: 40px;
+  }
+  .eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    font-weight: 500;
+    letter-spacing: 0.7px;
+    color: var(--eyebrow-text);
+    margin-bottom: 6px;
+  }
+  .cluster-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    text-transform: lowercase;
+    letter-spacing: 0.2px;
+  }
+  .live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--amber);
+  }
+  .live-dot.ok {
+    background: var(--green);
+  }
+  h1 {
+    margin: 0;
+    font-size: 26px;
+    font-weight: 600;
+    letter-spacing: -0.5px;
+    line-height: 1.15;
+    color: var(--heading);
+  }
+
+  .header-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .search-box {
+    position: relative;
+    width: 240px;
+    display: flex;
+    align-items: center;
+  }
+  .search-ico {
+    position: absolute;
+    left: 10px;
+    width: 14px;
+    height: 14px;
+    color: var(--muted);
+    pointer-events: none;
+  }
+  .search-box input {
+    width: 100%;
+    height: 34px;
+    padding: 0 44px 0 31px;
+    border-radius: 8px;
+    background: var(--control-bg);
+    border: 1px solid var(--control-border);
+    box-shadow: var(--control-shadow);
+    font-size: 13px;
+  }
+  .search-box input:hover {
+    border-color: var(--control-hover-border);
+  }
+  .search-box input:focus {
+    outline: none;
+    background: var(--control-focus-bg);
+    border-color: var(--control-border-hover);
+    box-shadow: var(--control-focus-shadow);
+  }
+  .kbd-trigger {
+    position: absolute;
+    right: 5px;
+    height: 22px;
+    padding: 0 6px;
+    font-size: 10.5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    border-radius: 5px;
+    background: var(--kbd-bg);
+    border: 1px solid var(--kbd-border);
+    color: var(--kbd-text);
+  }
+  .kbd-trigger:hover {
+    color: var(--text);
+    border-color: var(--control-border-hover);
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tool-btn {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border-radius: 8px;
+    color: var(--tool-icon);
+    background: var(--control-bg);
+    border: 1px solid var(--control-border);
+  }
+  .tool-btn:hover {
+    color: var(--text);
+    background: var(--control-hover-bg);
+    border-color: var(--control-border-hover);
+  }
+  .tool-btn.is-on {
+    color: var(--text);
+    background: var(--control-active-bg);
+    border-color: var(--control-border-hover);
+  }
+  .tool-btn svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  .notice {
+    padding: 28px 16px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--muted);
+    text-align: center;
+    font-size: 13px;
+  }
+  .notice.error {
+    color: var(--red);
+  }
+
+  .sections {
+    display: flex;
+    flex-direction: column;
+    gap: 32px;
+  }
+  .section-title {
+    margin: 0 0 12px 0;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.9px;
+    color: var(--section-heading);
+  }
+
+  .apps-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+    gap: 10px;
+  }
+  .app-item {
+    position: relative;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease,
+      opacity 0.14s ease;
+  }
+  .app-item:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+    box-shadow: var(--card-hover-shadow);
+  }
+  .app-item.offline {
+    background: var(--surface-offline);
+    border-color: var(--border-offline);
+    opacity: var(--offline-opacity);
+  }
+  .app-item.offline:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+    opacity: var(--offline-hover-opacity);
+  }
+  .app-item.offline .app-name {
+    color: var(--offline-title);
+  }
+  .app-item.offline .app-host {
+    color: var(--offline-subtitle);
+  }
+  .app-link {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 13px;
+    text-decoration: none;
+    color: inherit;
+    min-width: 0;
+  }
+  .app-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .app-name {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--card-title);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .app-host {
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--dot-unknown);
+    opacity: var(--dot-unknown-opacity);
+    transition: opacity 0.14s ease;
+  }
+  .dot.status-up {
+    background: var(--green);
+    opacity: var(--dot-up-opacity);
+  }
+  .dot.status-down {
+    background: var(--dot-down);
+    opacity: var(--dot-down-opacity);
+  }
+  .app-item:hover .dot {
+    opacity: 0;
+  }
+
+  .info-btn {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+  }
+  .app-item:hover .info-btn,
+  .info-btn:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .info-btn:hover {
+    color: var(--text);
+    background: var(--surface-elevated);
+  }
+  .info-btn svg {
+    width: 13.5px;
+    height: 13.5px;
+  }
+
+  .bookmarks {
+    margin-top: 44px;
+    padding-top: 32px;
+    border-top: 1px solid var(--border);
+  }
+  .bookmarks-cols {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 28px;
+  }
+  .bm-group-title {
+    margin: 0 0 10px 0;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--card-title);
+  }
+  .bm-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .bm-list a {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 6px;
+    margin-left: -6px;
+    border-radius: 6px;
+    text-decoration: none;
+    color: var(--bookmark-text);
+    font-size: 13px;
+    transition: color 0.12s ease, background-color 0.12s ease;
+  }
+  .bm-list a:hover {
+    color: var(--bookmark-hover-text);
+    background: var(--bookmark-hover-bg);
+  }
+
+  @media (max-width: 640px) {
+    .page {
+      padding: 24px 16px 48px;
+    }
+    .header {
+      align-items: stretch;
+      margin-bottom: 28px;
+    }
+    .header-right {
+      width: 100%;
+    }
+    .search-box {
+      flex: 1;
+      width: auto;
+    }
+    .apps-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: kluster
+  namespace: kube-system
+  labels:
+    app: kluster
+  annotations:
+    kluster.io/enable: "false"
+spec:
+  type: ClusterIP
+  selector:
+    app: kluster
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

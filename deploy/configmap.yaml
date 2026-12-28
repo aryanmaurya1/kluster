@@ -1,0 +1,118 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kluster-static-config
+  namespace: kube-system
+  labels:
+    app: kluster
+data:
+  static.yaml: |
+    customApps:
+      - name: Pi-hole
+        url: http://dns.lab.local/admin/
+        group: Infrastructure
+        icon: pi-hole
+        description: dns.lab.local
+        order: 5
+      - name: D-Link Router
+        url: http://dlinkrouter.local
+        group: Infrastructure
+        icon: router
+        description: dlinkrouter.local
+        order: 6
+      - name: code-server
+        url: http://dev.lab.local
+        group: Dev & Tools
+        icon: vscode
+        description: dev.lab.local
+        order: 1
+    bookmarks:
+      - group: Homelab
+        items:
+          - name: Kubernetes Docs
+            url: https://kubernetes.io/docs/
+            icon: kubernetes
+          - name: K3s Docs
+            url: https://docs.k3s.io/
+            icon: k3s
+          - name: Traefik Docs
+            url: https://doc.traefik.io/traefik/
+            icon: traefik
+          - name: Longhorn Docs
+            url: https://longhorn.io/docs/
+            icon: longhorn
+          - name: KubeVirt Docs
+            url: https://kubevirt.io/user-guide/
+            icon: kubevirt
+          - name: Awesome Self-Hosted
+            url: https://github.com/awesome-selfhosted/awesome-selfhosted
+            icon: github
+          - name: selfh.st
+            url: https://selfh.st/apps/
+            icon: selfhst
+          - name: LinuxServer.io
+            url: https://www.linuxserver.io/
+            icon: linuxserver
+      - group: Developer
+        items:
+          - name: GitHub
+            url: https://github.com
+            icon: github
+          - name: Docker Hub
+            url: https://hub.docker.com/
+            icon: docker
+          - name: Go Packages
+            url: https://pkg.go.dev/
+            icon: go
+          - name: Artifact Hub
+            url: https://artifacthub.io/
+            icon: helm
+          - name: Cloudflare
+            url: https://dash.cloudflare.com/
+            icon: cloudflare
+          - name: Stack Overflow
+            url: https://stackoverflow.com/
+            icon: stack-overflow
+      - group: Web
+        items:
+          - name: DuckDuckGo
+            url: https://duckduckgo.com
+            icon: duckduckgo
+          - name: Brave Search
+            url: https://search.brave.com
+            icon: brave
+          - name: YouTube
+            url: https://www.youtube.com
+            icon: youtube
+          - name: Hacker News
+            url: https://news.ycombinator.com/
+            icon: hacker-news
+          - name: r/selfhosted
+            url: https://www.reddit.com/r/selfhosted/
+            icon: reddit
+          - name: r/homelab
+            url: https://www.reddit.com/r/homelab/
+            icon: reddit
+      - group: Courses & Games
+        items:
+          - name: Coursera
+            url: https://www.coursera.org
+            icon: coursera
+          - name: edX
+            url: https://www.edx.org
+            icon: edx
+          - name: Udemy
+            url: https://www.udemy.com
+            icon: udemy
+          - name: Khan Academy
+            url: https://www.khanacademy.org
+            icon: khan-academy
+          - name: MIT OpenCourseWare
+            url: https://ocw.mit.edu
+            icon: mit
+          - name: Steam
+            url: https://store.steampowered.com
+            icon: steam
+          - name: Epic Games
+            url: https://store.epicgames.com
+            icon: epicgames

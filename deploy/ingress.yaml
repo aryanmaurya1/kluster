@@ -1,0 +1,22 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: kluster
+  namespace: kube-system
+  labels:
+    app: kluster
+  annotations:
+    kluster.io/enable: "false"
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: kluster.lab.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: kluster
+                port:
+                  name: http

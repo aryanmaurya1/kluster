@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kluster
+  namespace: kube-system
+  labels:
+    app: kluster
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kluster
+  template:
+    metadata:
+      labels:
+        app: kluster
+    spec:
+      serviceAccountName: kluster
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kluster
+          image: aryanmaurya1/kluster:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: CLUSTER_NAME
+              value: "lab-k8s"
+            - name: DEFAULT_NODE_HOST
+              value: "uno.lab.local"
+            - name: IGNORE_NAMESPACES
+              value: "kube-public,kube-node-lease"
+            - name: DISCOVERY_MODE
+              value: "ingress,service"
+            - name: STATIC_CONFIG_PATH
+              value: "/config/static.yaml"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          volumeMounts:
+            - name: static-config
+              mountPath: /config
+              readOnly: true
+      volumes:
+        - name: static-config
+          configMap:
+            name: kluster-static-config
+            optional: true

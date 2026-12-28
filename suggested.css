@@ -1,0 +1,111 @@
+/* ============================================
+   Dark Mode: Soft Slate + Gradient + Grid
+   ============================================ */
+[data-theme="dark"] {
+  --bg-canvas: #0b0f19;
+  --bg-card: rgba(19, 24, 35, 0.78);
+  --bg-card-hover: rgba(26, 33, 48, 0.92);
+  --bg-icon-badge: rgba(30, 41, 59, 0.65);
+
+  --border-subtle: rgba(148, 163, 184, 0.12);
+  --border-hover: rgba(148, 163, 184, 0.25);
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+
+  --accent-glow: rgba(56, 189, 248, 0.08);
+  --dot-color: rgba(148, 163, 184, 0.09);
+}
+
+[data-theme="dark"] body {
+  background-color: var(--bg-canvas) !important;
+  background-image:
+    radial-gradient(ellipse 85% 45% at 50% -10%, var(--accent-glow), transparent 70%),
+    radial-gradient(var(--dot-color) 1px, transparent 1px),
+    linear-gradient(180deg, #0f172a 0%, #0b0f19 55%, #070a12 100%) !important;
+  background-size: 100% 100%, 24px 24px, 100% 100% !important;
+  background-attachment: fixed !important;
+  color: var(--text-primary) !important;
+}
+
+[data-theme="dark"] .service-card {
+  background: var(--bg-card) !important;
+  border: 1px solid var(--border-subtle) !important;
+  backdrop-filter: blur(10px) !important;
+  -webkit-backdrop-filter: blur(10px) !important;
+}
+
+[data-theme="dark"] .service-card:hover {
+  background: var(--bg-card-hover) !important;
+  border-color: var(--border-hover) !important;
+  transform: translateY(-1px) !important;
+  box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.45) !important;
+}
+
+[data-theme="dark"] .service-icon-wrapper {
+  background: var(--bg-icon-badge) !important;
+  border: 1px solid rgba(255, 255, 255, 0.04) !important;
+}
+
+[data-theme="dark"] .search-input {
+  background: rgba(15, 23, 42, 0.7) !important;
+  border: 1px solid var(--border-subtle) !important;
+  backdrop-filter: blur(8px) !important;
+}
+
+[data-theme="dark"] .bookmark-item {
+  color: #cbd5e1 !important;
+}
+
+/* ============================================
+   Light Mode: Soft Slate + Gradient + Grid
+   ============================================ */
+[data-theme="light"] {
+  --bg-canvas: #f1f5f9;
+  --bg-card: rgba(255, 255, 255, 0.78);
+  --bg-card-hover: rgba(255, 255, 255, 0.94);
+  --bg-icon-badge: rgba(226, 232, 240, 0.6);
+
+  --border-subtle: rgba(100, 116, 139, 0.16);
+  --border-hover: rgba(100, 116, 139, 0.3);
+
+  --accent-glow: rgba(56, 189, 248, 0.1);
+  --dot-color: rgba(100, 116, 139, 0.16);
+}
+
+[data-theme="light"] body {
+  background-color: var(--bg-canvas) !important;
+  background-image:
+    radial-gradient(var(--dot-color) 1px, transparent 1px),
+    radial-gradient(ellipse 60% 50% at 15% 0%, rgba(186, 230, 253, 0.55), transparent 70%),
+    radial-gradient(ellipse 55% 45% at 85% 5%, rgba(221, 214, 254, 0.5), transparent 70%),
+    radial-gradient(ellipse 70% 50% at 50% 100%, rgba(204, 251, 241, 0.35), transparent 70%) !important;
+  background-size: 24px 24px, 100% 100%, 100% 100%, 100% 100% !important;
+  background-attachment: fixed !important;
+}
+
+[data-theme="light"] .service-card {
+  background: var(--bg-card) !important;
+  border: 1px solid var(--border-subtle) !important;
+  backdrop-filter: blur(10px) !important;
+  -webkit-backdrop-filter: blur(10px) !important;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease !important;
+}
+
+[data-theme="light"] .service-card:hover {
+  background: var(--bg-card-hover) !important;
+  border-color: var(--border-hover) !important;
+  transform: translateY(-1px) !important;
+  box-shadow: 0 6px 18px -6px rgba(15, 23, 42, 0.1) !important;
+}
+
+[data-theme="light"] .service-icon-wrapper {
+  background: var(--bg-icon-badge) !important;
+}
+
+[data-theme="light"] .search-input {
+  background: rgba(255, 255, 255, 0.72) !important;
+  border: 1px solid var(--border-subtle) !important;
+  backdrop-filter: blur(8px) !important;
+}

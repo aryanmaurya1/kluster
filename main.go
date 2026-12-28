@@ -1,0 +1,91 @@
+package main
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"io/fs"
+	"log"
+	"net/http"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/aryanmaurya1/kluster/internal/api"
+	"github.com/aryanmaurya1/kluster/internal/config"
+	"github.com/aryanmaurya1/kluster/internal/health"
+	"github.com/aryanmaurya1/kluster/internal/k8s"
+	"github.com/aryanmaurya1/kluster/internal/static"
+	"github.com/aryanmaurya1/kluster/internal/store"
+)
+
+//go:embed web/dist
+var webFS embed.FS
+
+func main() {
+	cfg := config.Load()
+	st := store.New()
+	st.SetClusterName(cfg.ClusterName)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	staticWatcher := static.NewWatcher(cfg.StaticConfigPath, st, 2*time.Second)
+	go func() {
+		if err := staticWatcher.Run(ctx); err != nil {
+			log.Printf("static watcher stopped: %v", err)
+		}
+	}()
+
+	if cfg.HealthCheck.Enabled {
+		healthChecker := health.NewChecker(st, cfg.HealthCheck)
+		go func() {
+			if err := healthChecker.Run(ctx); err != nil {
+				log.Printf("health checker stopped: %v", err)
+			}
+		}()
+	}
+
+	var readyFn api.ReadinessCheck
+	if clients, err := k8s.NewClients(); err != nil {
+		log.Printf("warning: kubernetes client unavailable (%v); running without cluster discovery", err)
+	} else {
+		k8sWatcher := k8s.NewWatcher(clients, cfg, st)
+		readyFn = k8sWatcher.Ready
+		go func() {
+			if err := k8sWatcher.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("kubernetes watcher stopped: %v", err)
+			}
+		}()
+	}
+
+	mux := http.NewServeMux()
+	apiServer := api.NewServer(st, readyFn)
+	apiServer.RegisterRoutes(mux)
+
+	staticSub, err := fs.Sub(webFS, "web/dist")
+	if err != nil {
+		log.Fatalf("failed to load embedded web assets: %v", err)
+	}
+	mux.Handle("/", http.FileServer(http.FS(staticSub)))
+
+	srv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		log.Printf("kluster listening on %s", cfg.ListenAddr)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("server error: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Printf("shutting down kluster")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+}
