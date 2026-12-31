@@ -3,14 +3,26 @@
   import AppIcon from './lib/AppIcon.svelte';
   import CommandPalette from './lib/CommandPalette.svelte';
   import ServiceInspector from './lib/ServiceInspector.svelte';
+  import SettingsModal from './lib/SettingsModal.svelte';
+  import WakeSplash from './lib/WakeSplash.svelte';
   import {
+    buildWakePageHref,
     fetchDashboard,
+    formatMemoryMB,
     subscribeDashboardEvents,
     type App,
     type BookmarkGroup,
     type DashboardState,
   } from './lib/api';
   import { applyTheme, getInitialTheme, type Theme } from './lib/theme';
+
+  const isWakeRoute =
+    typeof window !== 'undefined' &&
+    window.location.pathname.replace(/\/+$/, '').endsWith('/wake');
+  const wakeParams =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const wakeAppId = wakeParams?.get('app') ?? '';
+  const wakeReturnUrl = wakeParams?.get('return') ?? '';
 
   const NEW_TAB_KEY = 'kluster-open-new-tab';
   const HIDE_OFFLINE_KEY = 'kluster-hide-offline';
@@ -40,6 +52,7 @@
   let sseConnected = $state(false);
   let query = $state('');
   let paletteOpen = $state(false);
+  let settingsOpen = $state(false);
   let inspectedAppId = $state<string | null>(null);
   let now = $state(new Date());
   let searchInput = $state<HTMLInputElement | null>(null);
@@ -49,8 +62,8 @@
     return dashboard.apps.find((a) => a.id === inspectedAppId) ?? null;
   });
 
-  function toggleTheme() {
-    theme = theme === 'light' ? 'dark' : 'light';
+  function setTheme(next: Theme) {
+    theme = next;
     applyTheme(theme);
   }
 
@@ -94,7 +107,7 @@
 
   let filteredApps = $derived.by(() => {
     return allApps.filter((app) => {
-      if (hideOffline && app.status === 'down') return false;
+      if (hideOffline && app.scaledToZero) return false;
       if (!normalizedQuery) return true;
       return [
         app.name,
@@ -170,6 +183,10 @@
       return;
     }
     if (e.key === 'Escape') {
+      if (settingsOpen) {
+        settingsOpen = false;
+        return;
+      }
       if (inspectedAppId) {
         inspectedAppId = null;
         return;
@@ -184,8 +201,33 @@
     }
   }
 
+  function appHref(app: App): string {
+    if (app.sleep?.enabled && (app.status === 'sleeping' || app.status === 'waking')) {
+      return buildWakePageHref(app);
+    }
+    return app.url;
+  }
+
+  function statusTooltip(app: App): string {
+    switch (app.status) {
+      case 'up':
+        return `Online${app.latencyMs ? ` · ${app.latencyMs}ms` : ''}${app.sleep?.pinned ? ' · Pinned awake' : ''}`;
+      case 'sleeping':
+        return `Sleeping${app.sleep?.estimatedMemMB ? ` · ~${formatMemoryMB(app.sleep.estimatedMemMB)} saved` : ''} · Click to wake`;
+      case 'waking':
+        return `Waking${app.sleep?.wakePhase ? ` · ${app.sleep.wakePhase}` : '...'}`;
+      case 'down':
+        return app.scaledToZero ? 'Scaled to 0' : 'Offline';
+      default:
+        return 'Checking';
+    }
+  }
+
   onMount(() => {
     applyTheme(theme);
+    if (isWakeRoute) {
+      return;
+    }
     void loadInitial();
 
     const unsubSSE = subscribeDashboardEvents(
@@ -213,6 +255,9 @@
   });
 </script>
 
+{#if isWakeRoute}
+  <WakeSplash appId={wakeAppId} returnUrl={wakeReturnUrl} />
+{:else}
 <main class="page">
   <header class="header">
     <div class="header-left">
@@ -224,6 +269,12 @@
             <span class={`live-dot ${sseConnected ? 'ok' : ''}`}></span>
             {dashboard.summary.onlineApps}/{dashboard.summary.totalApps} online
           </span>
+          {#if dashboard.summary.sleepingApps > 0}
+            <span class="sep">&middot;</span>
+            <span class="sleep-summary" title="Sleeping workloads scaled to zero">
+              {dashboard.summary.sleepingApps} sleeping{#if dashboard.summary.savedMemoryMB} (~{formatMemoryMB(dashboard.summary.savedMemoryMB)} saved){/if}
+            </span>
+          {/if}
         {/if}
       </div>
       <h1>{greetingForHour(now.getHours())}</h1>
@@ -255,45 +306,15 @@
       <div class="toolbar">
         <button
           type="button"
-          class={`tool-btn ${hideOffline ? 'is-on' : ''}`}
-          onclick={toggleHideOffline}
-          aria-label={hideOffline ? 'Showing online services only' : 'Showing all services'}
-          title={hideOffline ? 'Online only (click to show offline)' : 'Show online only'}
+          class={`tool-btn ${settingsOpen ? 'is-on' : ''}`}
+          onclick={() => (settingsOpen = true)}
+          aria-label="Open settings"
+          title="Settings"
         >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-            <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
-        </button>
-
-        <button
-          type="button"
-          class={`tool-btn ${openInNewTab ? 'is-on' : ''}`}
-          onclick={toggleLinkTarget}
-          aria-label={openInNewTab ? 'Links open in new tab' : 'Links open in same tab'}
-          title={openInNewTab ? 'Opening in new tab' : 'Opening in same tab'}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-            <path d="M7 17L17 7M9 7h8v8" />
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          class="tool-btn"
-          onclick={toggleTheme}
-          aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
-          title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
-        >
-          {#if theme === 'light'}
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-            </svg>
-          {:else}
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <circle cx="12" cy="12" r="4" />
-              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-            </svg>
-          {/if}
         </button>
       </div>
     </div>
@@ -309,7 +330,7 @@
         {#if normalizedQuery}
           No matches for "{query}".
         {:else if hideOffline && allApps.length > 0}
-          No online services ({allApps.length} offline hidden).
+          No active services ({allApps.length} scaled to 0 hidden).
         {:else}
           No services discovered yet.
         {/if}
@@ -323,25 +344,31 @@
             <h2 class="section-title">{group.group}</h2>
             <div class="apps-grid">
               {#each group.items as app (app.id)}
-                <div class={`app-item service-card ${app.status === 'down' ? 'offline' : ''}`}>
+                <div
+                  class={`app-item service-card ${app.status === 'down' ? 'offline' : ''} ${app.status === 'sleeping' ? 'sleeping' : ''}`}
+                >
                   <a
                     class="app-link"
-                    href={app.url}
+                    href={appHref(app)}
                     target={openInNewTab ? '_blank' : '_self'}
                     rel={openInNewTab ? 'noopener noreferrer' : undefined}
                   >
                     <AppIcon class="service-icon" name={app.name} icon={app.icon} size="md" />
                     <div class="app-text">
                       <span class="app-name">{app.name}</span>
-                      <span class="app-host">{app.description || app.displayUrl}</span>
+                      <span class="app-host">
+                        {#if app.status === 'sleeping'}
+                          Sleeping · click to wake
+                        {:else if app.status === 'waking'}
+                          {app.sleep?.wakePhase || 'Waking up...'}
+                        {:else}
+                          {app.description || app.displayUrl}
+                        {/if}
+                      </span>
                     </div>
                     <span
                       class={`dot status-${app.status}`}
-                      title={app.status === 'up'
-                        ? `Online${app.latencyMs ? ` · ${app.latencyMs}ms` : ''}`
-                        : app.status === 'down'
-                          ? 'Offline'
-                          : 'Checking'}
+                      title={statusTooltip(app)}
                     ></span>
                   </a>
 
@@ -407,9 +434,22 @@
 
 <ServiceInspector
   app={inspectedApp}
+  sleepEnabled={dashboard?.summary.sleepEnabled ?? false}
   {openInNewTab}
   onClose={() => (inspectedAppId = null)}
 />
+
+<SettingsModal
+  open={settingsOpen}
+  hideScaledZero={hideOffline}
+  {openInNewTab}
+  {theme}
+  onToggleHideScaledZero={toggleHideOffline}
+  onToggleLinkTarget={toggleLinkTarget}
+  onSetTheme={setTheme}
+  onClose={() => (settingsOpen = false)}
+/>
+{/if}
 
 <style>
   .page {
@@ -440,6 +480,11 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
+    text-transform: lowercase;
+    letter-spacing: 0.2px;
+  }
+  .sleep-summary {
+    color: var(--indigo);
     text-transform: lowercase;
     letter-spacing: 0.2px;
   }
@@ -606,6 +651,14 @@
   .app-item.offline .app-host {
     color: var(--offline-subtitle);
   }
+  .app-item.sleeping {
+    border-color: rgba(129, 140, 248, 0.22);
+    opacity: 0.84;
+  }
+  .app-item.sleeping:hover {
+    border-color: rgba(129, 140, 248, 0.48);
+    opacity: 1;
+  }
   .app-link {
     display: flex;
     align-items: center;
@@ -653,6 +706,25 @@
   .dot.status-down {
     background: var(--dot-down);
     opacity: var(--dot-down-opacity);
+  }
+  .dot.status-sleeping {
+    background: var(--dot-sleeping);
+    opacity: 0.9;
+  }
+  .dot.status-waking {
+    background: var(--dot-waking);
+    opacity: 0.95;
+    animation: dot-pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes dot-pulse {
+    0%, 100% {
+      transform: scale(1);
+      opacity: 0.95;
+    }
+    50% {
+      transform: scale(1.35);
+      opacity: 0.55;
+    }
   }
   .app-item:hover .dot {
     opacity: 0;

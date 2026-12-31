@@ -1,6 +1,6 @@
 <script lang="ts">
   import AppIcon from './AppIcon.svelte';
-  import type { App, BookmarkGroup, BookmarkItem } from './api';
+  import { buildWakePageHref, type App, type BookmarkGroup, type BookmarkItem } from './api';
 
   interface Props {
     open: boolean;
@@ -73,6 +73,13 @@
     }
   });
 
+  function appTargetURL(app: App): string {
+    if (app.sleep?.enabled && (app.status === 'sleeping' || app.status === 'waking')) {
+      return buildWakePageHref(app);
+    }
+    return app.url;
+  }
+
   function openURL(url: string) {
     if (openInNewTab) {
       window.open(url, '_blank', 'noopener,noreferrer');
@@ -105,7 +112,7 @@
     if (e.key === 'Enter' && totalResults > 0) {
       e.preventDefault();
       if (selectedIdx < matchedApps.length) {
-        openURL(matchedApps[selectedIdx].url);
+        openURL(appTargetURL(matchedApps[selectedIdx]));
       } else {
         const bm = matchedBookmarks[selectedIdx - matchedApps.length];
         if (bm) openURL(bm.item.url);
@@ -153,8 +160,8 @@
               role="button"
               tabindex="0"
               onmouseenter={() => (selectedIdx = idx)}
-              onclick={() => openURL(app.url)}
-              onkeydown={(e) => e.key === 'Enter' && openURL(app.url)}
+              onclick={() => openURL(appTargetURL(app))}
+              onkeydown={(e) => e.key === 'Enter' && openURL(appTargetURL(app))}
             >
               <AppIcon class="service-icon" name={app.name} icon={app.icon} size="sm" />
               <span class="row-title">{app.name}</span>
@@ -341,6 +348,14 @@
   .status-dot.status-down {
     background: var(--dot-down);
     opacity: var(--dot-down-opacity);
+  }
+  .status-dot.status-sleeping {
+    background: var(--dot-sleeping);
+    opacity: 0.9;
+  }
+  .status-dot.status-waking {
+    background: var(--dot-waking);
+    opacity: 0.95;
   }
   .palette-footer {
     padding: 8px 16px;

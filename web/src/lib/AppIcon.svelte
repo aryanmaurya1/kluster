@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getBuiltinIcon, getInitials, resolveIconCandidates } from './icons';
+  import { getBuiltinIcon, getFallbackEmoji, resolveIconCandidates } from './icons';
 
   interface Props {
     name: string;
@@ -90,7 +90,7 @@
       onerror={handleError}
     />
   {:else}
-    <span class="initials">{getInitials(name)}</span>
+    <span class="emoji-fallback">{getFallbackEmoji(name, icon)}</span>
   {/if}
 </div>
 
@@ -144,13 +144,18 @@
   :global([data-theme='light']) .app-icon img.mdi {
     filter: invert(0.22);
   }
-  .initials {
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--text-secondary);
-    letter-spacing: 0.3px;
+  .emoji-fallback {
+    font-size: 21px;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
   }
-  .app-icon.size-sm .initials {
-    font-size: 9.5px;
+  .app-icon.size-lg .emoji-fallback {
+    font-size: 28px;
+  }
+  .app-icon.size-sm .emoji-fallback {
+    font-size: 14px;
   }
 </style>

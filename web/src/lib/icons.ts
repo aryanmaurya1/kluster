@@ -93,6 +93,26 @@ export function resolveIconCandidates(icon?: string, name?: string): { urls: str
   return { urls, isMdi: false };
 }
 
+const FALLBACK_EMOJIS = [
+  '🚀', '⚡', '🛸', '🔮', '🧩', '🛰️', '🧰', '🦊',
+  '🐙', '🔥', '💎', '🧭', '🪐', '🎛️', '📡', '🧊',
+  '⚙️', '🍀', '🦄', '🦉', '📦', '🛡️', '🎯', '🌟',
+  '🌀', '🧲', '🔭', '🧪', '🕹️', '🎲', '🦖', '🐝',
+];
+
+export function getFallbackEmoji(name: string, icon?: string): string {
+  const seed = (icon?.trim() || name.trim()).toLowerCase();
+  if (!seed) {
+    return FALLBACK_EMOJIS[Math.floor(Math.random() * FALLBACK_EMOJIS.length)];
+  }
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return FALLBACK_EMOJIS[(hash >>> 0) % FALLBACK_EMOJIS.length];
+}
+
 export function getInitials(name: string): string {
   const words = name.trim().split(/[\s\-_]+/).filter(Boolean);
   if (words.length === 0) return '?';

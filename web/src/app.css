@@ -56,9 +56,12 @@
   --green: #22c55e;
   --red: #ef4444;
   --amber: #f59e0b;
+  --indigo: #818cf8;
   --dot-up-opacity: 0.9;
   --dot-down: #ef4444;
   --dot-down-opacity: 0.65;
+  --dot-sleeping: #818cf8;
+  --dot-waking: #f59e0b;
   --dot-unknown: #64748b;
   --dot-unknown-opacity: 0.35;
   --code-bg: #070a12;
@@ -133,9 +136,12 @@
   --green: #16a34a;
   --red: #dc2626;
   --amber: #d97706;
+  --indigo: #4f46e5;
   --dot-up-opacity: 0.95;
   --dot-down: #dc2626;
   --dot-down-opacity: 0.75;
+  --dot-sleeping: #6366f1;
+  --dot-waking: #d97706;
   --dot-unknown: #94a3b8;
   --dot-unknown-opacity: 0.75;
   --code-bg: #f1f5f9;
