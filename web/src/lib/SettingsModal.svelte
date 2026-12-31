@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Theme } from './theme';
+  import { THEMES, type Theme } from './theme';
 
   interface Props {
     open: boolean;
@@ -103,38 +103,6 @@
           </button>
         </div>
 
-        <div class="setting-row theme-row">
-          <div class="setting-copy">
-            <span class="setting-label">Theme</span>
-            <span class="setting-desc">Choose your preferred dashboard appearance.</span>
-          </div>
-          <div class="segmented" role="group" aria-label="Theme">
-            <button
-              type="button"
-              class={`seg-btn ${theme === 'dark' ? 'active' : ''}`}
-              aria-pressed={theme === 'dark'}
-              onclick={() => onSetTheme('dark')}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-              </svg>
-              Dark
-            </button>
-            <button
-              type="button"
-              class={`seg-btn ${theme === 'light' ? 'active' : ''}`}
-              aria-pressed={theme === 'light'}
-              onclick={() => onSetTheme('light')}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-              </svg>
-              Light
-            </button>
-          </div>
-        </div>
-
         {#if sleepEnabled && onSleepAll}
           <div class="setting-row">
             <div class="setting-copy">
@@ -157,6 +125,31 @@
             </button>
           </div>
         {/if}
+
+        <div class="theme-section">
+          <div class="setting-copy">
+            <span class="setting-label">Theme ({THEMES.length})</span>
+            <span class="setting-desc">Pick a color palette for your dashboard.</span>
+          </div>
+          <div class="theme-grid" role="radiogroup" aria-label="Dashboard theme">
+            {#each THEMES as item (item.id)}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={theme === item.id}
+                class={`theme-card ${theme === item.id ? 'active' : ''}`}
+                onclick={() => onSetTheme(item.id)}
+              >
+                <span class="swatches" aria-hidden="true">
+                  <span class="swatch" style={`background:${item.swatches[0]}`}></span>
+                  <span class="swatch" style={`background:${item.swatches[1]}`}></span>
+                  <span class="swatch" style={`background:${item.swatches[2]}`}></span>
+                </span>
+                <span class="theme-name">{item.label}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -173,17 +166,21 @@
     display: flex;
     align-items: flex-start;
     justify-content: center;
-    padding: 14vh 16px 24px;
+    padding: 8vh 16px 24px;
+    overflow-y: auto;
   }
 
   .settings-dialog {
-    width: min(440px, 100%);
+    width: min(500px, 100%);
+    max-height: 84vh;
     background: var(--surface);
     border: 1px solid var(--border-strong);
     border-radius: 12px;
     box-shadow: var(--modal-shadow);
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
+    display: flex;
+    flex-direction: column;
     overflow: hidden;
     outline: none;
   }
@@ -194,6 +191,7 @@
     justify-content: space-between;
     padding: 15px 18px;
     border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
   }
   .dialog-head h2 {
     margin: 0;
@@ -224,9 +222,10 @@
   }
 
   .dialog-body {
-    padding: 8px 18px 16px;
+    padding: 6px 18px 18px;
     display: flex;
     flex-direction: column;
+    overflow-y: auto;
   }
 
   .setting-row {
@@ -234,12 +233,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 16px;
-    padding: 14px 0;
+    padding: 13px 0;
     border-bottom: 1px solid var(--border);
-  }
-  .setting-row:last-child {
-    border-bottom: none;
-    padding-bottom: 4px;
   }
 
   .setting-copy {
@@ -290,42 +285,6 @@
     background: #ffffff;
   }
 
-  .segmented {
-    display: inline-flex;
-    padding: 3px;
-    border-radius: 8px;
-    background: var(--control-bg);
-    border: 1px solid var(--control-border);
-    flex-shrink: 0;
-    gap: 2px;
-  }
-  .seg-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 26px;
-    padding: 0 9px;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--muted);
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: background-color 0.14s ease, color 0.14s ease;
-  }
-  .seg-btn:hover {
-    color: var(--text);
-  }
-  .seg-btn.active {
-    background: var(--surface-elevated);
-    color: var(--text);
-  }
-  .seg-btn svg {
-    width: 13px;
-    height: 13px;
-  }
-
   .action-btn {
     height: 30px;
     padding: 0 12px;
@@ -344,5 +303,65 @@
   .action-btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+  }
+
+  .theme-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 13px;
+  }
+
+  .theme-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .theme-card {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 9px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--control-border);
+    background: var(--control-bg);
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+  }
+  .theme-card:hover {
+    color: var(--text);
+    background: var(--control-hover-bg);
+    border-color: var(--control-border-hover);
+  }
+  .theme-card.active {
+    color: var(--text);
+    background: var(--surface-elevated);
+    border-color: var(--blue);
+    box-shadow: 0 0 0 1px var(--blue);
+  }
+
+  .swatches {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+  .swatch {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    border: 1px solid rgba(128, 128, 128, 0.35);
+  }
+
+  .theme-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

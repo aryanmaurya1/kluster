@@ -6,7 +6,7 @@ metadata:
     app: kluster
 rules:
   - apiGroups: [""]
-    resources: ["services", "namespaces", "nodes", "pods", "pods/log", "events"]
+    resources: ["services", "namespaces", "nodes", "pods"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets"]

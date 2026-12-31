@@ -149,6 +149,10 @@ func (c *Collector) CollectOnce(ctx context.Context) {
 			if allocMemMB <= 0 {
 				allocMemMB = bytesToMB(n.Status.Capacity.Memory().Value())
 			}
+			podCap := int(n.Status.Allocatable.Pods().Value())
+			if podCap <= 0 {
+				podCap = int(n.Status.Capacity.Pods().Value())
+			}
 
 			usage := nodeUsage[n.Name]
 			cpuPct := percentInt(usage.cpuMillis, allocCPU)
@@ -157,6 +161,8 @@ func (c *Collector) CollectOnce(ctx context.Context) {
 			nodeMetrics = append(nodeMetrics, model.NodeMetric{
 				Name:              n.Name,
 				Ready:             isNodeReady(&n),
+				IP:                nodeInternalIP(&n),
+				KubeletVersion:    n.Status.NodeInfo.KubeletVersion,
 				CPUMillis:         usage.cpuMillis,
 				CPUCapacityMillis: allocCPU,
 				CPUPercent:        cpuPct,
@@ -164,6 +170,8 @@ func (c *Collector) CollectOnce(ctx context.Context) {
 				MemCapacityMB:     allocMemMB,
 				MemPercent:        memPct,
 				PodCount:          nodePodCounts[n.Name],
+				PodCapacity:       podCap,
+				Pressure:          nodePressures(&n),
 			})
 		}
 		sort.Slice(nodeMetrics, func(i, j int) bool {
@@ -327,6 +335,33 @@ func isNodeReady(node *corev1.Node) bool {
 		}
 	}
 	return false
+}
+
+func nodeInternalIP(node *corev1.Node) string {
+	for _, addr := range node.Status.Addresses {
+		if addr.Type == corev1.NodeInternalIP && addr.Address != "" {
+			return addr.Address
+		}
+	}
+	return ""
+}
+
+func nodePressures(node *corev1.Node) []string {
+	var out []string
+	for _, cond := range node.Status.Conditions {
+		if cond.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch cond.Type {
+		case corev1.NodeMemoryPressure:
+			out = append(out, "MemoryPressure")
+		case corev1.NodeDiskPressure:
+			out = append(out, "DiskPressure")
+		case corev1.NodePIDPressure:
+			out = append(out, "PIDPressure")
+		}
+	}
+	return out
 }
 
 func isPodReady(pod *corev1.Pod) bool {

@@ -141,7 +141,7 @@
   .app-icon img.mdi {
     filter: invert(0.84);
   }
-  :global([data-theme='light']) .app-icon img.mdi {
+  :global([data-theme-mode='light']) .app-icon img.mdi {
     filter: invert(0.22);
   }
   .emoji-fallback {

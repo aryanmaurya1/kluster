@@ -10,7 +10,6 @@ import (
 	"os"
 	"path"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -34,10 +33,8 @@ type SleepController interface {
 	SubscribeWake(appID string) (sleep.WakeProgress, <-chan sleep.WakeProgress, func(), error)
 }
 
-// WorkloadOperator defines pod diagnostics, live log tailing, and rolling restart operations.
+// WorkloadOperator defines rolling restart operations for Kubernetes workloads.
 type WorkloadOperator interface {
-	GetDiagnostics(ctx context.Context, appID, podName, containerName string, tailLines int64) (model.AppDiagnostics, error)
-	StreamLogs(ctx context.Context, appID, podName, containerName string, tailLines int64, onLine func(string) error) error
 	Restart(ctx context.Context, appID string) (string, error)
 }
 
@@ -103,8 +100,6 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/apps/pin", s.handleAppPin)
 	mux.HandleFunc("POST /api/apps/idle", s.handleAppIdle)
 	mux.HandleFunc("POST /api/apps/sleep-group", s.handleSleepGroup)
-	mux.HandleFunc("GET /api/apps/diagnostics", s.handleAppDiagnostics)
-	mux.HandleFunc("GET /api/apps/logs/stream", s.handleAppLogStream)
 	mux.HandleFunc("POST /api/apps/restart", s.handleAppRestart)
 	mux.HandleFunc("GET /api/wake/events", s.handleWakeEvents)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
@@ -428,83 +423,6 @@ func (s *Server) handleSleepGroup(w http.ResponseWriter, r *http.Request) {
 		"slept":   slept,
 		"skipped": skipped,
 	})
-}
-
-func (s *Server) handleAppDiagnostics(w http.ResponseWriter, r *http.Request) {
-	if s.workloads == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "kubernetes diagnostics unavailable"})
-		return
-	}
-	appID := strings.TrimSpace(r.URL.Query().Get("id"))
-	if appID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing id parameter"})
-		return
-	}
-	podName := strings.TrimSpace(r.URL.Query().Get("pod"))
-	containerName := strings.TrimSpace(r.URL.Query().Get("container"))
-	var tail int64 = 100
-	if rawTail := strings.TrimSpace(r.URL.Query().Get("tail")); rawTail != "" {
-		if parsed, err := strconv.ParseInt(rawTail, 10, 64); err == nil && parsed > 0 {
-			tail = parsed
-		}
-	}
-
-	diag, err := s.workloads.GetDiagnostics(r.Context(), appID, podName, containerName, tail)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, diag)
-}
-
-func (s *Server) handleAppLogStream(w http.ResponseWriter, r *http.Request) {
-	if s.workloads == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "kubernetes log streaming unavailable"})
-		return
-	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return
-	}
-
-	appID := strings.TrimSpace(r.URL.Query().Get("id"))
-	if appID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing id parameter"})
-		return
-	}
-	podName := strings.TrimSpace(r.URL.Query().Get("pod"))
-	containerName := strings.TrimSpace(r.URL.Query().Get("container"))
-	var tail int64 = 60
-	if rawTail := strings.TrimSpace(r.URL.Query().Get("tail")); rawTail != "" {
-		if parsed, err := strconv.ParseInt(rawTail, 10, 64); err == nil && parsed > 0 {
-			tail = parsed
-		}
-	}
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	_, _ = fmt.Fprint(w, ": connected\n\n")
-	flusher.Flush()
-
-	err := s.workloads.StreamLogs(r.Context(), appID, podName, containerName, tail, func(line string) error {
-		payload, err := json.Marshal(map[string]string{"line": line})
-		if err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintf(w, "event: log\ndata: %s\n\n", payload); err != nil {
-			return err
-		}
-		flusher.Flush()
-		return nil
-	})
-	if err != nil && r.Context().Err() == nil {
-		payload, _ := json.Marshal(map[string]string{"error": err.Error()})
-		_, _ = fmt.Fprintf(w, "event: logerror\ndata: %s\n\n", payload)
-		flusher.Flush()
-	}
 }
 
 func (s *Server) handleAppRestart(w http.ResponseWriter, r *http.Request) {

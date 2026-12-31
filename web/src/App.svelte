@@ -8,7 +8,6 @@
   import {
     buildWakePageHref,
     fetchDashboard,
-    formatCpuMillis,
     formatMemoryMB,
     sleepGroup,
     subscribeDashboardEvents,
@@ -136,6 +135,17 @@
     } finally {
       sleepingAll = false;
     }
+  }
+
+  function formatCoresPair(usedMillis: number, capMillis: number): string {
+    const used = (usedMillis / 1000).toFixed(2);
+    const cap = capMillis >= 1000 ? (capMillis / 1000).toFixed(0) : (capMillis / 1000).toFixed(1);
+    return `${used}/${cap}c`;
+  }
+
+  function shortVersion(ver: string | undefined): string {
+    if (!ver) return '';
+    return ver.split('+')[0];
   }
 
   function usageLevel(pct: number): string {
@@ -317,22 +327,6 @@
         {/if}
       </div>
       <h1>{greetingForHour(now.getHours())}</h1>
-      {#if allNodes.length > 0}
-        <div class="nodes-strip" aria-label="Cluster node resources">
-          {#each allNodes as node (node.name)}
-            <div
-              class={`node-pill ${node.ready ? '' : 'not-ready'}`}
-              title={`${node.name} · CPU ${formatCpuMillis(node.cpuMillis)} / ${formatCpuMillis(node.cpuCapacityMillis)} · RAM ${formatMemoryMB(node.memUsedMB)} / ${formatMemoryMB(node.memCapacityMB)} · ${node.podCount} pods`}
-            >
-              <span class={`node-dot ${node.ready ? 'ok' : 'bad'}`}></span>
-              <span class="node-name mono">{node.name}</span>
-              <span class={`node-stat mono lvl-${usageLevel(node.cpuPercent)}`}>CPU {node.cpuPercent}%</span>
-              <span class="sep">&middot;</span>
-              <span class={`node-stat mono lvl-${usageLevel(node.memPercent)}`}>RAM {node.memPercent}%</span>
-            </div>
-          {/each}
-        </div>
-      {/if}
     </div>
 
     <div class="header-right">
@@ -374,6 +368,61 @@
       </div>
     </div>
   </header>
+
+  {#if allNodes.length > 0}
+    <section class="nodes-grid" aria-label="Cluster node usage">
+      {#each allNodes as node (node.name)}
+        <div class={`node-card service-card ${node.ready ? '' : 'not-ready'}`}>
+          <div class="node-top">
+            <div class="node-id">
+              <span class={`node-dot ${node.ready ? 'ok' : 'bad'}`}></span>
+              <span class="node-name mono">{node.name}</span>
+              {#if node.ip}
+                <span class="node-meta mono">{node.ip}</span>
+              {/if}
+            </div>
+            <div class="node-badges mono">
+              {#if node.kubeletVersion}
+                <span class="node-badge">{shortVersion(node.kubeletVersion)}</span>
+              {/if}
+              <span class="node-badge">
+                {node.podCount}{node.podCapacity ? `/${node.podCapacity}` : ''} pods
+              </span>
+              {#if node.pressure && node.pressure.length > 0}
+                <span class="node-badge pressure">{node.pressure.join(', ')}</span>
+              {/if}
+            </div>
+          </div>
+
+          <div class="node-bars">
+            <div class="bar-group">
+              <div class="bar-head">
+                <span class="bar-label">CPU</span>
+                <span class={`bar-val mono lvl-${usageLevel(node.cpuPercent)}`}>
+                  {node.cpuPercent}% <span class="bar-detail">({formatCoresPair(node.cpuMillis, node.cpuCapacityMillis)})</span>
+                </span>
+              </div>
+              <div class="bar-track" role="progressbar" aria-valuenow={node.cpuPercent} aria-valuemin={0} aria-valuemax={100} aria-label={`${node.name} CPU usage`}>
+                <div class={`bar-fill cpu lvl-${usageLevel(node.cpuPercent)}`} style={`width:${Math.min(100, Math.max(2, node.cpuPercent))}%`}></div>
+              </div>
+            </div>
+
+            <div class="bar-group">
+              <div class="bar-head">
+                <span class="bar-label">RAM</span>
+                <span class={`bar-val mono lvl-${usageLevel(node.memPercent)}`}>
+                  {node.memPercent}% <span class="bar-detail">({formatMemoryMB(node.memUsedMB)}/{formatMemoryMB(node.memCapacityMB)})</span>
+                </span>
+              </div>
+              <div class="bar-track" role="progressbar" aria-valuenow={node.memPercent} aria-valuemin={0} aria-valuemax={100} aria-label={`${node.name} RAM usage`}>
+                <div class={`bar-fill mem lvl-${usageLevel(node.memPercent)}`} style={`width:${Math.min(100, Math.max(2, node.memPercent))}%`}></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      {/each}
+    </section>
+  {/if}
 
   {#if error}
     <div class="notice error">{error}</div>
@@ -538,7 +587,7 @@
     justify-content: space-between;
     gap: 20px;
     flex-wrap: wrap;
-    margin-bottom: 40px;
+    margin-bottom: 24px;
   }
   .eyebrow {
     display: flex;
@@ -579,42 +628,133 @@
     line-height: 1.15;
     color: var(--heading);
   }
-  .nodes-strip {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 10px;
+
+  .nodes-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 10px;
+    margin-bottom: 30px;
   }
-  .node-pill {
+  .node-card {
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .node-card.not-ready {
+    border-color: rgba(239, 68, 68, 0.45);
+  }
+  .node-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .node-id {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 9px;
-    border-radius: 7px;
-    background: var(--control-bg);
-    border: 1px solid var(--control-border);
-    font-size: 11px;
-    color: var(--text-secondary);
+    gap: 7px;
   }
   .node-dot {
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
     background: var(--green);
+    flex-shrink: 0;
   }
   .node-dot.bad {
     background: var(--red);
   }
   .node-name {
-    color: var(--text);
+    color: var(--heading);
+    font-size: 13px;
     font-weight: 600;
   }
-  .node-stat.lvl-warn {
+  .node-meta {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .node-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .node-badge {
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--kbd-bg);
+    border: 1px solid var(--kbd-border);
+    color: var(--text-secondary);
+    font-size: 10.5px;
+  }
+  .node-badge.pressure {
+    color: var(--red);
+    border-color: rgba(239, 68, 68, 0.45);
+  }
+  .node-bars {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .bar-group {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .bar-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .bar-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    color: var(--section-heading);
+  }
+  .bar-val {
+    font-size: 11px;
+    color: var(--text);
+  }
+  .bar-val.lvl-warn {
     color: var(--amber);
   }
-  .node-stat.lvl-crit {
+  .bar-val.lvl-crit {
     color: var(--red);
     font-weight: 600;
+  }
+  .bar-detail {
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .bar-track {
+    height: 5px;
+    border-radius: 999px;
+    background: var(--kbd-bg);
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.35s ease;
+  }
+  .bar-fill.cpu {
+    background: var(--blue);
+  }
+  .bar-fill.mem {
+    background: var(--indigo);
+  }
+  .bar-fill.lvl-warn {
+    background: var(--amber);
+  }
+  .bar-fill.lvl-crit {
+    background: var(--red);
   }
 
   .header-right {

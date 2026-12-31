@@ -27,6 +27,8 @@ export interface SleepInfo {
 export interface NodeMetric {
   name: string;
   ready: boolean;
+  ip?: string;
+  kubeletVersion?: string;
   cpuMillis: number;
   cpuCapacityMillis: number;
   cpuPercent: number;
@@ -34,6 +36,8 @@ export interface NodeMetric {
   memCapacityMB: number;
   memPercent: number;
   podCount: number;
+  podCapacity?: number;
+  pressure?: string[];
 }
 
 export interface AppMetrics {
@@ -44,42 +48,6 @@ export interface AppMetrics {
   restarts: number;
   podStatus?: string;
   podName?: string;
-}
-
-export interface PodDiagnostic {
-  name: string;
-  phase: string;
-  ready: boolean;
-  restarts: number;
-  waitingReason?: string;
-  lastTerminatedReason?: string;
-  nodeName?: string;
-  startedAt?: string;
-  containers: string[];
-}
-
-export interface EventDiagnostic {
-  type: string;
-  reason: string;
-  message: string;
-  count: number;
-  lastSeen?: string;
-}
-
-export interface AppDiagnostics {
-  appId: string;
-  targetKind?: string;
-  targetNamespace?: string;
-  targetName?: string;
-  desiredReplicas: number;
-  readyReplicas: number;
-  canRestart: boolean;
-  selectedPod?: string;
-  selectedContainer?: string;
-  pods: PodDiagnostic[];
-  events: EventDiagnostic[];
-  logLines: string[];
-  logError?: string;
 }
 
 export interface WakeProgress {
@@ -273,76 +241,6 @@ export async function sleepGroup(group?: string, all = false): Promise<{ slept: 
 
 export async function restartApp(id: string): Promise<{ target?: string }> {
   return postJSON('api/apps/restart', { id });
-}
-
-export async function fetchAppDiagnostics(
-  id: string,
-  pod = '',
-  container = '',
-  tail = 100
-): Promise<AppDiagnostics> {
-  const params = new URLSearchParams({ id, tail: String(tail) });
-  if (pod) params.set('pod', pod);
-  if (container) params.set('container', container);
-  const res = await fetch(`api/apps/diagnostics?${params.toString()}`);
-  const text = await res.text();
-  let parsed: (AppDiagnostics & { error?: string }) | null = null;
-  try {
-    parsed = JSON.parse(text) as AppDiagnostics & { error?: string };
-  } catch {
-    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
-  }
-  if (!res.ok || !parsed) {
-    throw new Error(parsed?.error || `HTTP ${res.status}`);
-  }
-  return {
-    ...parsed,
-    pods: parsed.pods ?? [],
-    events: parsed.events ?? [],
-    logLines: parsed.logLines ?? [],
-  };
-}
-
-export function subscribeAppLogStream(
-  id: string,
-  pod: string,
-  container: string,
-  onLine: (line: string) => void,
-  onError?: (err: string) => void
-): () => void {
-  const params = new URLSearchParams({ id, tail: '60' });
-  if (pod) params.set('pod', pod);
-  if (container) params.set('container', container);
-
-  const source = new EventSource(`api/apps/logs/stream?${params.toString()}`);
-
-  source.addEventListener('log', (event) => {
-    try {
-      const parsed = JSON.parse((event as MessageEvent).data) as { line?: string };
-      if (typeof parsed.line === 'string') {
-        onLine(parsed.line);
-      }
-    } catch {
-      // Ignore malformed SSE lines.
-    }
-  });
-
-  source.addEventListener('logerror', (event) => {
-    try {
-      const parsed = JSON.parse((event as MessageEvent).data) as { error?: string };
-      if (parsed.error) onError?.(parsed.error);
-    } catch {
-      onError?.('Log stream error');
-    }
-  });
-
-  source.addEventListener('error', () => {
-    onError?.('Log stream disconnected');
-  });
-
-  return () => {
-    source.close();
-  };
 }
 
 export function subscribeWakeEvents(

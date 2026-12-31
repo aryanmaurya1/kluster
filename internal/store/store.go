@@ -70,14 +70,50 @@ func New() *Store {
 func (s *Store) SetNodeMetrics(nodes []model.NodeMetric) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if slices.Equal(s.nodes, nodes) {
+	if nodeMetricsEqual(s.nodes, nodes) {
 		return
 	}
-	s.nodes = slices.Clone(nodes)
+	s.nodes = cloneNodeMetrics(nodes)
 	if len(nodes) > 0 {
 		s.nodeCount = len(nodes)
 	}
 	s.notifyLocked()
+}
+
+func cloneNodeMetrics(in []model.NodeMetric) []model.NodeMetric {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]model.NodeMetric, len(in))
+	for i, n := range in {
+		n.Pressure = slices.Clone(n.Pressure)
+		out[i] = n
+	}
+	return out
+}
+
+func nodeMetricsEqual(a, b []model.NodeMetric) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name ||
+			a[i].Ready != b[i].Ready ||
+			a[i].IP != b[i].IP ||
+			a[i].KubeletVersion != b[i].KubeletVersion ||
+			a[i].CPUMillis != b[i].CPUMillis ||
+			a[i].CPUCapacityMillis != b[i].CPUCapacityMillis ||
+			a[i].CPUPercent != b[i].CPUPercent ||
+			a[i].MemUsedMB != b[i].MemUsedMB ||
+			a[i].MemCapacityMB != b[i].MemCapacityMB ||
+			a[i].MemPercent != b[i].MemPercent ||
+			a[i].PodCount != b[i].PodCount ||
+			a[i].PodCapacity != b[i].PodCapacity ||
+			!slices.Equal(a[i].Pressure, b[i].Pressure) {
+			return false
+		}
+	}
+	return true
 }
 
 // SetAppMetrics replaces live per-app pod resource telemetry and remembers last measured memory
@@ -479,7 +515,7 @@ func (s *Store) Snapshot() model.DashboardState {
 	return model.DashboardState{
 		GeneratedAt: time.Now().UTC(),
 		Summary:     summary,
-		Nodes:       slices.Clone(s.nodes),
+		Nodes:       cloneNodeMetrics(s.nodes),
 		Apps:        apps,
 		Bookmarks:   cloneBookmarks(s.bookmarks),
 	}
