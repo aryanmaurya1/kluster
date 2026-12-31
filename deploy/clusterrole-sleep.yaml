@@ -1,0 +1,35 @@
+# Opt-in RBAC for Wake-on-HTTP & Auto-Sleep (SLEEP_ENABLED=true).
+# Apply this alongside deploy/clusterrole.yaml when enabling the sleep controller.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kluster-sleep-controller
+  labels:
+    app: kluster
+rules:
+  # Discover Traefik pods for :9100/metrics scraping and inspect waking pods/logs/events.
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list", "watch"]
+  # Scale opted-in Deployments and StatefulSets and store kluster.io/sleep-replicas annotation.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale", "statefulsets/scale"]
+    verbs: ["get", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kluster-sleep-controller
+  labels:
+    app: kluster
+subjects:
+  - kind: ServiceAccount
+    name: kluster
+    namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kluster-sleep-controller

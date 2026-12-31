@@ -41,6 +41,15 @@ spec:
               value: "ingress,service"
             - name: STATIC_CONFIG_PATH
               value: "/config/static.yaml"
+            # Uncomment (and apply deploy/clusterrole-sleep.yaml) to enable Wake-on-HTTP & Auto-Sleep:
+            # - name: SLEEP_ENABLED
+            #   value: "true"
+            # - name: SLEEP_PUBLIC_URL
+            #   value: "http://kluster.lab.local"
+            # - name: SLEEP_DEFAULT_IDLE
+            #   value: "20m"
+            # - name: SLEEP_POLL_INTERVAL
+            #   value: "15s"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -64,7 +73,7 @@ spec:
               memory: 32Mi
             limits:
               cpu: 200m
-              memory: 64Mi
+              memory: 128Mi
           volumeMounts:
             - name: static-config
               mountPath: /config

@@ -1,0 +1,23 @@
+# Traefik ForwardAuth Middleware for Wake-on-HTTP in the `ctnr` namespace.
+# Deploy one Middleware per namespace that hosts sleep-enabled Ingresses (since
+# Traefik's kubernetescrd provider scopes middlewares by namespace by default),
+# then attach it to your Ingress with:
+#   traefik.ingress.kubernetes.io/router.middlewares: "<ns>-kluster-wake@kubernetescrd"
+#
+# Opt individual backends into auto-sleep by annotating their Service (ideal for
+# shared multi-host Ingresses like `ctnr` or `ctnr-firefox-vivaldi`) or Ingress:
+#   kubectl annotate svc brave -n ctnr kluster.io/sleep=true kluster.io/sleep-idle=15m
+#   kubectl annotate svc filezilla -n ctnr kluster.io/sleep=true kluster.io/sleep-idle=15m
+#   kubectl annotate svc firefox -n ctnr kluster.io/sleep=true kluster.io/sleep-idle=30m
+#   kubectl annotate svc vivaldi -n ctnr kluster.io/sleep=true kluster.io/sleep-idle=30m
+#   kubectl annotate ingress ctnr -n ctnr \
+#     traefik.ingress.kubernetes.io/router.middlewares=ctnr-kluster-wake@kubernetescrd
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: kluster-wake
+  namespace: ctnr
+spec:
+  forwardAuth:
+    address: http://kluster.kube-system.svc.cluster.local:8080/api/wake-check
+    trustForwardHeader: true
