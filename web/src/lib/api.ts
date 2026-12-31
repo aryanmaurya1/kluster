@@ -12,12 +12,74 @@ export interface SleepInfo {
   idleTimeoutSec: number;
   idleRemainingSec?: number;
   pinned: boolean;
+  pinnedUntil?: string;
+  sleepSchedule?: string;
+  inQuietHours?: boolean;
   lastActiveAt?: string;
   sleepingSince?: string;
   wakingSince?: string;
   wakePhase?: string;
   wakeError?: string;
   estimatedMemMB?: number;
+  measuredMemMB?: number;
+}
+
+export interface NodeMetric {
+  name: string;
+  ready: boolean;
+  cpuMillis: number;
+  cpuCapacityMillis: number;
+  cpuPercent: number;
+  memUsedMB: number;
+  memCapacityMB: number;
+  memPercent: number;
+  podCount: number;
+}
+
+export interface AppMetrics {
+  cpuMillis: number;
+  memoryMB: number;
+  podCount: number;
+  readyPods: number;
+  restarts: number;
+  podStatus?: string;
+  podName?: string;
+}
+
+export interface PodDiagnostic {
+  name: string;
+  phase: string;
+  ready: boolean;
+  restarts: number;
+  waitingReason?: string;
+  lastTerminatedReason?: string;
+  nodeName?: string;
+  startedAt?: string;
+  containers: string[];
+}
+
+export interface EventDiagnostic {
+  type: string;
+  reason: string;
+  message: string;
+  count: number;
+  lastSeen?: string;
+}
+
+export interface AppDiagnostics {
+  appId: string;
+  targetKind?: string;
+  targetNamespace?: string;
+  targetName?: string;
+  desiredReplicas: number;
+  readyReplicas: number;
+  canRestart: boolean;
+  selectedPod?: string;
+  selectedContainer?: string;
+  pods: PodDiagnostic[];
+  events: EventDiagnostic[];
+  logLines: string[];
+  logError?: string;
 }
 
 export interface WakeProgress {
@@ -60,6 +122,7 @@ export interface App {
   discoveredAt?: string;
   scaledToZero?: boolean;
   sleep?: SleepInfo;
+  metrics?: AppMetrics;
 }
 
 export interface BookmarkItem {
@@ -92,6 +155,7 @@ export interface ClusterSummary {
 export interface DashboardState {
   generatedAt: string;
   summary: ClusterSummary;
+  nodes: NodeMetric[];
   apps: App[];
   bookmarks: BookmarkGroup[];
 }
@@ -116,6 +180,7 @@ function normalizeState(data: Partial<DashboardState>): DashboardState {
   return {
     generatedAt: data.generatedAt ?? new Date().toISOString(),
     summary: { ...DEFAULT_SUMMARY, ...(data.summary ?? {}) },
+    nodes: data.nodes ?? [],
     apps: data.apps ?? [],
     bookmarks: data.bookmarks ?? [],
   };
@@ -194,8 +259,90 @@ export async function sleepApp(id: string): Promise<void> {
   await postJSON('api/apps/sleep', { id });
 }
 
-export async function pinApp(id: string, pinned: boolean): Promise<void> {
-  await postJSON('api/apps/pin', { id, pinned });
+export async function pinApp(id: string, pinned: boolean, durationSec = 0): Promise<void> {
+  await postJSON('api/apps/pin', { id, pinned, durationSec });
+}
+
+export async function setAppIdle(id: string, idle: string): Promise<void> {
+  await postJSON('api/apps/idle', { id, idle });
+}
+
+export async function sleepGroup(group?: string, all = false): Promise<{ slept: string[]; skipped: string[] }> {
+  return postJSON('api/apps/sleep-group', { group: group ?? '', all });
+}
+
+export async function restartApp(id: string): Promise<{ target?: string }> {
+  return postJSON('api/apps/restart', { id });
+}
+
+export async function fetchAppDiagnostics(
+  id: string,
+  pod = '',
+  container = '',
+  tail = 100
+): Promise<AppDiagnostics> {
+  const params = new URLSearchParams({ id, tail: String(tail) });
+  if (pod) params.set('pod', pod);
+  if (container) params.set('container', container);
+  const res = await fetch(`api/apps/diagnostics?${params.toString()}`);
+  const text = await res.text();
+  let parsed: (AppDiagnostics & { error?: string }) | null = null;
+  try {
+    parsed = JSON.parse(text) as AppDiagnostics & { error?: string };
+  } catch {
+    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+  }
+  if (!res.ok || !parsed) {
+    throw new Error(parsed?.error || `HTTP ${res.status}`);
+  }
+  return {
+    ...parsed,
+    pods: parsed.pods ?? [],
+    events: parsed.events ?? [],
+    logLines: parsed.logLines ?? [],
+  };
+}
+
+export function subscribeAppLogStream(
+  id: string,
+  pod: string,
+  container: string,
+  onLine: (line: string) => void,
+  onError?: (err: string) => void
+): () => void {
+  const params = new URLSearchParams({ id, tail: '60' });
+  if (pod) params.set('pod', pod);
+  if (container) params.set('container', container);
+
+  const source = new EventSource(`api/apps/logs/stream?${params.toString()}`);
+
+  source.addEventListener('log', (event) => {
+    try {
+      const parsed = JSON.parse((event as MessageEvent).data) as { line?: string };
+      if (typeof parsed.line === 'string') {
+        onLine(parsed.line);
+      }
+    } catch {
+      // Ignore malformed SSE lines.
+    }
+  });
+
+  source.addEventListener('logerror', (event) => {
+    try {
+      const parsed = JSON.parse((event as MessageEvent).data) as { error?: string };
+      if (parsed.error) onError?.(parsed.error);
+    } catch {
+      onError?.('Log stream error');
+    }
+  });
+
+  source.addEventListener('error', () => {
+    onError?.('Log stream disconnected');
+  });
+
+  return () => {
+    source.close();
+  };
 }
 
 export function subscribeWakeEvents(
@@ -246,12 +393,20 @@ export function isSafeHttpUrl(raw: string | null | undefined): string {
 }
 
 export function formatMemoryMB(mb: number | undefined): string {
-  if (!mb || mb <= 0) return '';
+  if (!mb || mb <= 0) return '0 MB';
   if (mb >= 1024) {
     const gb = mb / 1024;
     return `${gb >= 10 ? gb.toFixed(0) : gb.toFixed(1)} GB`;
   }
   return `${Math.round(mb)} MB`;
+}
+
+export function formatCpuMillis(millis: number | undefined): string {
+  if (!millis || millis <= 0) return '0m';
+  if (millis >= 1000) {
+    return `${(millis / 1000).toFixed(2)} cores`;
+  }
+  return `${Math.round(millis)}m`;
 }
 
 export function formatDurationSec(sec: number | undefined): string {
@@ -262,4 +417,11 @@ export function formatDurationSec(sec: number | undefined): string {
   const hrs = Math.floor(totalMin / 60);
   const remMin = totalMin % 60;
   return remMin > 0 ? `${hrs}h ${remMin}m` : `${hrs}h`;
+}
+
+export function formatRemainingUntil(iso: string | undefined): string {
+  if (!iso) return '';
+  const diffSec = Math.floor((Date.parse(iso) - Date.now()) / 1000);
+  if (Number.isNaN(diffSec) || diffSec <= 0) return 'expiring';
+  return `${formatDurationSec(diffSec)} left`;
 }

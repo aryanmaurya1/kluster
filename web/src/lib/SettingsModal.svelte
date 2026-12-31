@@ -6,9 +6,13 @@
     hideScaledZero: boolean;
     openInNewTab: boolean;
     theme: Theme;
+    sleepEnabled?: boolean;
+    awakeSleepCount?: number;
+    sleepingAll?: boolean;
     onToggleHideScaledZero: () => void;
     onToggleLinkTarget: () => void;
     onSetTheme: (next: Theme) => void;
+    onSleepAll?: () => void;
     onClose: () => void;
   }
 
@@ -17,9 +21,13 @@
     hideScaledZero,
     openInNewTab,
     theme,
+    sleepEnabled = false,
+    awakeSleepCount = 0,
+    sleepingAll = false,
     onToggleHideScaledZero,
     onToggleLinkTarget,
     onSetTheme,
+    onSleepAll,
     onClose,
   }: Props = $props();
 
@@ -126,6 +134,29 @@
             </button>
           </div>
         </div>
+
+        {#if sleepEnabled && onSleepAll}
+          <div class="setting-row">
+            <div class="setting-copy">
+              <span class="setting-label">Auto-Sleep Actions</span>
+              <span class="setting-desc">
+                {#if awakeSleepCount > 0}
+                  {awakeSleepCount} sleep-managed {awakeSleepCount === 1 ? 'app is' : 'apps are'} currently awake.
+                {:else}
+                  All unpinned sleep-managed apps are asleep.
+                {/if}
+              </span>
+            </div>
+            <button
+              type="button"
+              class="action-btn"
+              disabled={awakeSleepCount === 0 || sleepingAll}
+              onclick={onSleepAll}
+            >
+              {sleepingAll ? 'Sleeping...' : 'Sleep all'}
+            </button>
+          </div>
+        {/if}
       </div>
     </div>
   </div>
@@ -293,5 +324,25 @@
   .seg-btn svg {
     width: 13px;
     height: 13px;
+  }
+
+  .action-btn {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 7px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-elevated);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .action-btn:hover:not(:disabled) {
+    border-color: var(--control-border-hover);
+  }
+  .action-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
 </style>

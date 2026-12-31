@@ -8,7 +8,9 @@
   import {
     buildWakePageHref,
     fetchDashboard,
+    formatCpuMillis,
     formatMemoryMB,
+    sleepGroup,
     subscribeDashboardEvents,
     type App,
     type BookmarkGroup,
@@ -54,6 +56,8 @@
   let paletteOpen = $state(false);
   let settingsOpen = $state(false);
   let inspectedAppId = $state<string | null>(null);
+  let sleepingGroup = $state<string | null>(null);
+  let sleepingAll = $state(false);
   let now = $state(new Date());
   let searchInput = $state<HTMLInputElement | null>(null);
 
@@ -102,8 +106,43 @@
   );
 
   let allApps = $derived(dashboard?.apps ?? []);
+  let allNodes = $derived(dashboard?.nodes ?? []);
   let allBookmarks = $derived(dashboard?.bookmarks ?? []);
   let normalizedQuery = $derived(query.trim().toLowerCase());
+
+  let awakeSleepAppsCount = $derived(
+    allApps.filter((a) => a.sleep?.enabled && a.status === 'up' && !a.sleep.pinned).length
+  );
+
+  function awakeSleepableInGroup(items: App[]): number {
+    return items.filter((a) => a.sleep?.enabled && a.status === 'up' && !a.sleep.pinned).length;
+  }
+
+  async function handleSleepGroup(groupName: string) {
+    if (sleepingGroup) return;
+    sleepingGroup = groupName;
+    try {
+      await sleepGroup(groupName, false);
+    } finally {
+      sleepingGroup = null;
+    }
+  }
+
+  async function handleSleepAll() {
+    if (sleepingAll) return;
+    sleepingAll = true;
+    try {
+      await sleepGroup('', true);
+    } finally {
+      sleepingAll = false;
+    }
+  }
+
+  function usageLevel(pct: number): string {
+    if (pct >= 90) return 'crit';
+    if (pct >= 80) return 'warn';
+    return 'ok';
+  }
 
   let filteredApps = $derived.by(() => {
     return allApps.filter((app) => {
@@ -278,6 +317,22 @@
         {/if}
       </div>
       <h1>{greetingForHour(now.getHours())}</h1>
+      {#if allNodes.length > 0}
+        <div class="nodes-strip" aria-label="Cluster node resources">
+          {#each allNodes as node (node.name)}
+            <div
+              class={`node-pill ${node.ready ? '' : 'not-ready'}`}
+              title={`${node.name} · CPU ${formatCpuMillis(node.cpuMillis)} / ${formatCpuMillis(node.cpuCapacityMillis)} · RAM ${formatMemoryMB(node.memUsedMB)} / ${formatMemoryMB(node.memCapacityMB)} · ${node.podCount} pods`}
+            >
+              <span class={`node-dot ${node.ready ? 'ok' : 'bad'}`}></span>
+              <span class="node-name mono">{node.name}</span>
+              <span class={`node-stat mono lvl-${usageLevel(node.cpuPercent)}`}>CPU {node.cpuPercent}%</span>
+              <span class="sep">&middot;</span>
+              <span class={`node-stat mono lvl-${usageLevel(node.memPercent)}`}>RAM {node.memPercent}%</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </div>
 
     <div class="header-right">
@@ -341,7 +396,20 @@
       <div class="sections">
         {#each groupedApps as group (group.group)}
           <section class="group">
-            <h2 class="section-title">{group.group}</h2>
+            <div class="section-head">
+              <h2 class="section-title">{group.group}</h2>
+              {#if dashboard?.summary.sleepEnabled && awakeSleepableInGroup(group.items) > 0}
+                <button
+                  type="button"
+                  class="group-sleep-btn"
+                  disabled={sleepingGroup === group.group}
+                  onclick={() => handleSleepGroup(group.group)}
+                  title={`Sleep ${awakeSleepableInGroup(group.items)} awake app(s) in ${group.group}`}
+                >
+                  {sleepingGroup === group.group ? 'Sleeping...' : `Sleep group (${awakeSleepableInGroup(group.items)})`}
+                </button>
+              {/if}
+            </div>
             <div class="apps-grid">
               {#each group.items as app (app.id)}
                 <div
@@ -361,6 +429,8 @@
                           Sleeping · click to wake
                         {:else if app.status === 'waking'}
                           {app.sleep?.wakePhase || 'Waking up...'}
+                        {:else if app.status === 'down' && app.metrics?.podStatus && app.metrics.podStatus !== 'Running'}
+                          {app.metrics.podStatus}
                         {:else}
                           {app.description || app.displayUrl}
                         {/if}
@@ -444,9 +514,13 @@
   hideScaledZero={hideOffline}
   {openInNewTab}
   {theme}
+  sleepEnabled={dashboard?.summary.sleepEnabled ?? false}
+  awakeSleepCount={awakeSleepAppsCount}
+  {sleepingAll}
   onToggleHideScaledZero={toggleHideOffline}
   onToggleLinkTarget={toggleLinkTarget}
   onSetTheme={setTheme}
+  onSleepAll={handleSleepAll}
   onClose={() => (settingsOpen = false)}
 />
 {/if}
@@ -504,6 +578,43 @@
     letter-spacing: -0.5px;
     line-height: 1.15;
     color: var(--heading);
+  }
+  .nodes-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .node-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    border-radius: 7px;
+    background: var(--control-bg);
+    border: 1px solid var(--control-border);
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .node-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--green);
+  }
+  .node-dot.bad {
+    background: var(--red);
+  }
+  .node-name {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .node-stat.lvl-warn {
+    color: var(--amber);
+  }
+  .node-stat.lvl-crit {
+    color: var(--red);
+    font-weight: 600;
   }
 
   .header-right {
@@ -608,13 +719,40 @@
     flex-direction: column;
     gap: 32px;
   }
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
   .section-title {
-    margin: 0 0 12px 0;
+    margin: 0;
     font-size: 11px;
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.9px;
     color: var(--section-heading);
+  }
+  .bookmarks .section-title {
+    margin-bottom: 12px;
+  }
+  .group-sleep-btn {
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--control-border);
+    background: var(--control-bg);
+    color: var(--text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .group-sleep-btn:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--control-border-hover);
+  }
+  .group-sleep-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   .apps-grid {
