@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -30,8 +32,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	var wg sync.WaitGroup
+
 	staticWatcher := static.NewWatcher(cfg.StaticConfigPath, st, 2*time.Second)
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		if err := staticWatcher.Run(ctx); err != nil {
 			log.Printf("static watcher stopped: %v", err)
 		}
@@ -39,7 +45,9 @@ func main() {
 
 	if cfg.HealthCheck.Enabled {
 		healthChecker := health.NewChecker(st, cfg.HealthCheck)
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			if err := healthChecker.Run(ctx); err != nil {
 				log.Printf("health checker stopped: %v", err)
 			}
@@ -52,7 +60,9 @@ func main() {
 	} else {
 		k8sWatcher := k8s.NewWatcher(clients, cfg, st)
 		readyFn = k8sWatcher.Ready
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			if err := k8sWatcher.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				log.Printf("kubernetes watcher stopped: %v", err)
 			}
@@ -71,8 +81,10 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           mux,
+		Handler:           api.SecurityHeaders(mux),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	go func() {
@@ -87,5 +99,8 @@ func main() {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("graceful shutdown error: %v", err)
+	}
+	wg.Wait()
 }

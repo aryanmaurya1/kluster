@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -144,6 +145,83 @@ func TestEventsSSEStream(t *testing.T) {
 	}
 	if len(updated.Apps) != 1 || updated.Apps[0].Name != "Jellyfin" {
 		t.Fatalf("expected updated Jellyfin app in SSE, got %+v", updated.Apps)
+	}
+}
+
+func TestSecurityHeadersMiddleware(t *testing.T) {
+	srv := NewServer(store.New(), nil)
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<!doctype html>"))
+	})
+	handler := SecurityHeaders(mux)
+
+	for _, tc := range []struct {
+		path             string
+		wantCacheControl string
+	}{
+		{path: "/", wantCacheControl: ""},
+		{path: "/healthz", wantCacheControl: "no-store"},
+		{path: "/api/dashboard", wantCacheControl: "no-store"},
+		{path: "/api/status", wantCacheControl: "no-store"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Errorf("%s: X-Content-Type-Options = %q, want nosniff", tc.path, got)
+		}
+		if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+			t.Errorf("%s: X-Frame-Options = %q, want DENY", tc.path, got)
+		}
+		if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+			t.Errorf("%s: Referrer-Policy = %q, want no-referrer", tc.path, got)
+		}
+		if got := rec.Header().Get("Content-Security-Policy"); got != defaultCSP {
+			t.Errorf("%s: Content-Security-Policy = %q, want %q", tc.path, got, defaultCSP)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != tc.wantCacheControl {
+			t.Errorf("%s: Cache-Control = %q, want %q", tc.path, got, tc.wantCacheControl)
+		}
+	}
+}
+
+func TestEventsSSEShutdownViaBaseContext(t *testing.T) {
+	st := store.New()
+	srv := NewServer(st, nil)
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
+
+	ts := httptest.NewUnstartedServer(SecurityHeaders(mux))
+	ts.Config.BaseContext = func(net.Listener) context.Context { return baseCtx }
+	ts.Start()
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/events")
+	if err != nil {
+		t.Fatalf("connect SSE: %v", err)
+	}
+	defer resp.Body.Close()
+
+	reader := bufio.NewReader(resp.Body)
+	_ = readNextSSEData(t, reader)
+
+	cancelBase()
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelShutdown()
+
+	start := time.Now()
+	if err := ts.Config.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown failed with active SSE client: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("Shutdown took too long (%v); SSE handler did not exit on BaseContext cancel", elapsed)
 	}
 }
 

@@ -3,11 +3,11 @@ WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
-RUN npm run build
+RUN npm run check && npm run build
 
-FROM golang:1.26-alpine AS go-builder
+FROM golang:1.27-alpine AS go-builder
 ARG TARGETARCH
-ENV GOTOOLCHAIN=auto
+ENV GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -20,6 +20,6 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} go build -ldflags="-s -
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates && adduser -D -u 10001 kluster
 COPY --from=go-builder /out/kluster /usr/local/bin/kluster
-USER 10001
+USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/kluster"]

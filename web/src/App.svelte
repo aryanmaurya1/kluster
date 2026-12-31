@@ -15,9 +15,25 @@
   const NEW_TAB_KEY = 'kluster-open-new-tab';
   const HIDE_OFFLINE_KEY = 'kluster-hide-offline';
 
+  function readStorage(key: string): string | null {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  function writeStorage(key: string, value: string) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // Ignore storage errors when storage is blocked or full.
+    }
+  }
+
   let theme = $state<Theme>(getInitialTheme());
-  let openInNewTab = $state<boolean>(localStorage.getItem(NEW_TAB_KEY) !== 'false');
-  let hideOffline = $state<boolean>(localStorage.getItem(HIDE_OFFLINE_KEY) === 'true');
+  let openInNewTab = $state<boolean>(readStorage(NEW_TAB_KEY) !== 'false');
+  let hideOffline = $state<boolean>(readStorage(HIDE_OFFLINE_KEY) === 'true');
   let dashboard = $state<DashboardState | null>(null);
   let loading = $state(true);
   let error = $state('');
@@ -40,12 +56,12 @@
 
   function toggleLinkTarget() {
     openInNewTab = !openInNewTab;
-    localStorage.setItem(NEW_TAB_KEY, String(openInNewTab));
+    writeStorage(NEW_TAB_KEY, String(openInNewTab));
   }
 
   function toggleHideOffline() {
     hideOffline = !hideOffline;
-    localStorage.setItem(HIDE_OFFLINE_KEY, String(hideOffline));
+    writeStorage(HIDE_OFFLINE_KEY, String(hideOffline));
   }
 
   function greetingForHour(hour: number): string {

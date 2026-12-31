@@ -116,6 +116,12 @@ func (w *Watcher) Run(ctx context.Context) error {
 	log.Printf("kubernetes informers synced")
 
 	<-ctx.Done()
+	if typedFactory != nil {
+		typedFactory.Shutdown()
+	}
+	if dynFactory != nil {
+		dynFactory.Shutdown()
+	}
 	return nil
 }
 

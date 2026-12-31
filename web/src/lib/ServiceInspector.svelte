@@ -1,6 +1,7 @@
 <script lang="ts">
   import AppIcon from './AppIcon.svelte';
   import type { App } from './api';
+  import { copyToClipboard } from './clipboard';
 
   interface Props {
     app: App | null;
@@ -10,6 +11,22 @@
 
   let { app, openInNewTab, onClose }: Props = $props();
   let copiedYaml = $state(false);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    void app?.id;
+    copiedYaml = false;
+    if (copyTimer) {
+      clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+    return () => {
+      if (copyTimer) {
+        clearTimeout(copyTimer);
+        copyTimer = null;
+      }
+    };
+  });
 
   function sourceLabel(a: App): string {
     switch (a.source) {
@@ -38,12 +55,13 @@
   });
 
   async function copyYaml() {
-    try {
-      await navigator.clipboard.writeText(yamlPreview);
+    if (await copyToClipboard(yamlPreview)) {
       copiedYaml = true;
-      setTimeout(() => (copiedYaml = false), 1500);
-    } catch {
-      // Clipboard unavailable over HTTP in some browsers.
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copiedYaml = false;
+        copyTimer = null;
+      }, 1500);
     }
   }
 </script>

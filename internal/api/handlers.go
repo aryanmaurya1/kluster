@@ -14,6 +14,20 @@ import (
 // ReadinessCheck reports whether the backend has completed initial sync.
 type ReadinessCheck func() bool
 
+const defaultCSP = "default-src 'self'; img-src 'self' https: http: data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
+
+// SecurityHeaders wraps an http.Handler to attach baseline browser security headers.
+func SecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", defaultCSP)
+		next.ServeHTTP(w, r)
+	})
+}
+
 // Server exposes HTTP API, SSE, and Kubernetes probe endpoints for kluster.
 type Server struct {
 	startedAt time.Time
@@ -130,6 +144,7 @@ func (s *Server) writeSSEUpdate(w http.ResponseWriter, flusher http.Flusher) err
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
 }

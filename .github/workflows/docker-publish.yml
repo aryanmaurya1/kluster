@@ -2,10 +2,13 @@ name: Build and Push Docker Image
 
 on:
   push:
-    branches: [main]
+    branches: [master]
     tags: ["v*"]
   pull_request:
-    branches: [main]
+    branches: [master]
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -29,8 +32,10 @@ jobs:
           npm --prefix web run check
           npm --prefix web run build
 
-      - name: Run Go tests
-        run: go test -race ./...
+      - name: Run Go checks & tests
+        run: |
+          go vet ./...
+          go test -race ./...
 
   docker:
     needs: test
