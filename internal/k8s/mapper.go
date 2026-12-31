@@ -26,6 +26,11 @@ const (
 	AnnotationDescription = "kluster.io/description"
 	AnnotationURL         = "kluster.io/url"
 	AnnotationOrder       = "kluster.io/order"
+	AnnotationSleep       = "kluster.io/sleep"
+	AnnotationSleepIdle   = "kluster.io/sleep-idle"
+	AnnotationSleepTarget = "kluster.io/sleep-target"
+	AnnotationSleepPin    = "kluster.io/sleep-pin"
+	AnnotationSleepMemMB  = "kluster.io/sleep-memory-mb"
 )
 
 type knownAppMeta struct {
@@ -208,6 +213,7 @@ func MapIngress(ing *networkingv1.Ingress, cfg config.Config) []model.App {
 			}
 
 			probeURL := buildIngressProbeURL(scheme, lbEndpoint, tgt.path, ing.Namespace, tgt.serviceName, tgt.portNum)
+			internalProbeURL := buildServiceProbeURL(ing.Namespace, tgt.serviceName, tgt.portNum, tgt.path)
 
 			reason := fmt.Sprintf("Discovered via Ingress %s/%s (host %s)", ing.Namespace, ing.Name, host)
 			if targetSvc != "" {
@@ -218,14 +224,15 @@ func MapIngress(ing *networkingv1.Ingress, cfg config.Config) []model.App {
 			}
 
 			app := buildSingleApp(singleAppParams{
-				ID:              appID,
-				CandidateKey:    candidateKey,
-				FallbackKey:     fallbackKey,
-				ResourceName:    ing.Name,
-				Namespace:       ing.Namespace,
-				RawURL:          rawURL,
-				ProbeURL:        probeURL,
-				ServiceKey:      serviceKey,
+				ID:               appID,
+				CandidateKey:     candidateKey,
+				FallbackKey:      fallbackKey,
+				ResourceName:     ing.Name,
+				Namespace:        ing.Namespace,
+				RawURL:           rawURL,
+				ProbeURL:         probeURL,
+				InternalProbeURL: internalProbeURL,
+				ServiceKey:       serviceKey,
 				TargetService:   targetSvc,
 				Source:          model.SourceIngress,
 				SourceDetail:    "Ingress",
@@ -409,9 +416,10 @@ type singleAppParams struct {
 	FallbackKey     string
 	ResourceName    string
 	Namespace       string
-	RawURL          string
-	ProbeURL        string
-	ServiceKey      string
+	RawURL           string
+	ProbeURL         string
+	InternalProbeURL string
+	ServiceKey       string
 	TargetService   string
 	NodePort        int32
 	Source          model.AppSource
@@ -479,11 +487,12 @@ func buildSingleApp(p singleAppParams) model.App {
 	}
 
 	return model.App{
-		ID:              p.ID,
-		Name:            name,
-		URL:             p.RawURL,
-		ProbeURL:        p.ProbeURL,
-		ServiceKey:      p.ServiceKey,
+		ID:               p.ID,
+		Name:             name,
+		URL:              p.RawURL,
+		ProbeURL:         p.ProbeURL,
+		InternalProbeURL: p.InternalProbeURL,
+		ServiceKey:       p.ServiceKey,
 		ExplicitEnable:  p.ExplicitEnable,
 		DisplayURL:      displayURL,
 		Group:           group,
@@ -683,6 +692,10 @@ func buildIngressProbeURL(scheme, lbEndpoint, path, namespace, serviceName strin
 		}
 		return scheme + "://" + lbEndpoint + p
 	}
+	return buildServiceProbeURL(namespace, serviceName, portNum, path)
+}
+
+func buildServiceProbeURL(namespace, serviceName string, portNum int32, path string) string {
 	if serviceName != "" && namespace != "" && portNum > 0 {
 		svcScheme := "http"
 		if portNum == 443 || portNum == 8443 || portNum == 3001 {

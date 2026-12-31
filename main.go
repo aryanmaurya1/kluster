@@ -17,6 +17,7 @@ import (
 	"github.com/aryanmaurya1/kluster/internal/config"
 	"github.com/aryanmaurya1/kluster/internal/health"
 	"github.com/aryanmaurya1/kluster/internal/k8s"
+	"github.com/aryanmaurya1/kluster/internal/sleep"
 	"github.com/aryanmaurya1/kluster/internal/static"
 	"github.com/aryanmaurya1/kluster/internal/store"
 )
@@ -55,6 +56,7 @@ func main() {
 	}
 
 	var readyFn api.ReadinessCheck
+	var sleepCtrl *sleep.Controller
 	if clients, err := k8s.NewClients(); err != nil {
 		log.Printf("warning: kubernetes client unavailable (%v); running without cluster discovery", err)
 	} else {
@@ -67,17 +69,40 @@ func main() {
 				log.Printf("kubernetes watcher stopped: %v", err)
 			}
 		}()
+
+		if cfg.Sleep.Enabled {
+			scaler := sleep.NewK8sScaler(clients.Typed)
+			scraper := sleep.NewTraefikScraper(
+				clients.Typed,
+				cfg.Sleep.TraefikMetricsURLs,
+				cfg.Sleep.TraefikNamespace,
+				cfg.Sleep.TraefikPodSelector,
+				cfg.Sleep.TraefikMetricsPort,
+			)
+			sleepCtrl = sleep.NewController(cfg.Sleep, st, scaler, scraper)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := sleepCtrl.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+					log.Printf("sleep controller stopped: %v", err)
+				}
+			}()
+			log.Printf("wake-on-http & auto-sleep enabled (default idle: %s, poll: %s)", cfg.Sleep.DefaultIdle, cfg.Sleep.PollInterval)
+		}
 	}
 
 	mux := http.NewServeMux()
 	apiServer := api.NewServer(st, readyFn)
+	if sleepCtrl != nil {
+		apiServer.SetSleepController(sleepCtrl)
+	}
 	apiServer.RegisterRoutes(mux)
 
 	staticSub, err := fs.Sub(webFS, "web/dist")
 	if err != nil {
 		log.Fatalf("failed to load embedded web assets: %v", err)
 	}
-	mux.Handle("/", http.FileServer(http.FS(staticSub)))
+	mux.Handle("/", api.SPAFileServer(staticSub))
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,

@@ -5,6 +5,7 @@ import (
 	"log"
 	"sync/atomic"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,7 +53,8 @@ func (w *Watcher) Run(ctx context.Context) error {
 	var syncFuncs []cache.InformerSynced
 
 	var typedFactory informers.SharedInformerFactory
-	if w.cfg.DiscoveryMode.Ingress || w.cfg.DiscoveryMode.Service {
+	watchServices := w.cfg.DiscoveryMode.Service || w.cfg.Sleep.Enabled
+	if w.cfg.DiscoveryMode.Ingress || watchServices {
 		typedFactory = informers.NewSharedInformerFactory(w.clients.Typed, 0)
 	}
 
@@ -68,7 +70,7 @@ func (w *Watcher) Run(ctx context.Context) error {
 		syncFuncs = append(syncFuncs, ingInformer.HasSynced)
 	}
 
-	if w.cfg.DiscoveryMode.Service {
+	if watchServices {
 		svcInformer := typedFactory.Core().V1().Services().Informer()
 		if _, err := svcInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 			AddFunc:    func(obj any) { w.handleService(obj) },
@@ -78,6 +80,36 @@ func (w *Watcher) Run(ctx context.Context) error {
 			return err
 		}
 		syncFuncs = append(syncFuncs, svcInformer.HasSynced)
+	}
+
+	// Best-effort watch of Deployments & StatefulSets to detect user scaled-to-zero workloads.
+	// Skipped cleanly if RBAC omits apps/deployments read permission.
+	if typedFactory != nil {
+		if _, err := w.clients.Typed.AppsV1().Deployments("").List(ctx, metav1.ListOptions{Limit: 1}); err == nil {
+			depInformer := typedFactory.Apps().V1().Deployments().Informer()
+			if _, err := depInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+				AddFunc:    func(obj any) { w.handleDeployment(obj) },
+				UpdateFunc: func(_, newObj any) { w.handleDeployment(newObj) },
+				DeleteFunc: func(obj any) { w.handleDeploymentDelete(obj) },
+			}); err != nil {
+				return err
+			}
+			syncFuncs = append(syncFuncs, depInformer.HasSynced)
+		} else {
+			log.Printf("info: skipping deployment replica watch (%v)", err)
+		}
+
+		if _, err := w.clients.Typed.AppsV1().StatefulSets("").List(ctx, metav1.ListOptions{Limit: 1}); err == nil {
+			stsInformer := typedFactory.Apps().V1().StatefulSets().Informer()
+			if _, err := stsInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+				AddFunc:    func(obj any) { w.handleStatefulSet(obj) },
+				UpdateFunc: func(_, newObj any) { w.handleStatefulSet(newObj) },
+				DeleteFunc: func(obj any) { w.handleStatefulSetDelete(obj) },
+			}); err != nil {
+				return err
+			}
+			syncFuncs = append(syncFuncs, stsInformer.HasSynced)
+		}
 	}
 
 	var dynFactory dynamicinformer.DynamicSharedInformerFactory
@@ -152,6 +184,13 @@ func (w *Watcher) handleService(obj any) {
 	if !ok {
 		return
 	}
+	serviceKey := svc.Namespace + "/" + svc.Name
+	w.store.SetServiceAnnotations(serviceKey, extractKlusterAnnotations(svc.Annotations))
+	w.store.SetServiceSelector(serviceKey, svc.Spec.Selector)
+
+	if !w.cfg.DiscoveryMode.Service {
+		return
+	}
 	resourceKey := "service/" + svc.Namespace + "/" + svc.Name
 	if app, include := MapService(svc, w.cfg); include {
 		w.store.ReplaceResourceApps(resourceKey, []model.App{app})
@@ -160,12 +199,55 @@ func (w *Watcher) handleService(obj any) {
 	}
 }
 
+func (w *Watcher) handleDeployment(obj any) {
+	dep, ok := obj.(*appsv1.Deployment)
+	if !ok {
+		return
+	}
+	replicas := int32(1)
+	if dep.Spec.Replicas != nil {
+		replicas = *dep.Spec.Replicas
+	}
+	w.store.SetWorkloadState("deployment/"+dep.Namespace+"/"+dep.Name, dep.Namespace, dep.Name, replicas, dep.Spec.Template.Labels)
+}
+
+func (w *Watcher) handleDeploymentDelete(obj any) {
+	dep, ok := unwrapObject[*appsv1.Deployment](obj)
+	if !ok {
+		return
+	}
+	w.store.DeleteWorkloadState("deployment/" + dep.Namespace + "/" + dep.Name)
+}
+
+func (w *Watcher) handleStatefulSet(obj any) {
+	sts, ok := obj.(*appsv1.StatefulSet)
+	if !ok {
+		return
+	}
+	replicas := int32(1)
+	if sts.Spec.Replicas != nil {
+		replicas = *sts.Spec.Replicas
+	}
+	w.store.SetWorkloadState("statefulset/"+sts.Namespace+"/"+sts.Name, sts.Namespace, sts.Name, replicas, sts.Spec.Template.Labels)
+}
+
+func (w *Watcher) handleStatefulSetDelete(obj any) {
+	sts, ok := unwrapObject[*appsv1.StatefulSet](obj)
+	if !ok {
+		return
+	}
+	w.store.DeleteWorkloadState("statefulset/" + sts.Namespace + "/" + sts.Name)
+}
+
 func (w *Watcher) handleServiceDelete(obj any) {
 	svc, ok := unwrapObject[*corev1.Service](obj)
 	if !ok {
 		return
 	}
-	w.store.DeleteResourceApps("service/" + svc.Namespace + "/" + svc.Name)
+	w.store.DeleteServiceAnnotations(svc.Namespace + "/" + svc.Name)
+	if w.cfg.DiscoveryMode.Service {
+		w.store.DeleteResourceApps("service/" + svc.Namespace + "/" + svc.Name)
+	}
 }
 
 func (w *Watcher) handleHTTPRoute(obj any) {

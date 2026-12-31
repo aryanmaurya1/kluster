@@ -129,7 +129,15 @@ func (c *Checker) probeBatch(ctx context.Context, apps []model.App) {
 	var wg sync.WaitGroup
 
 	for _, app := range apps {
-		if !isHTTPURL(app.URL) && !isHTTPURL(app.ProbeURL) {
+		if app.Status == model.StatusSleeping || app.Status == model.StatusWaking {
+			continue
+		}
+		if isSleepManaged(app) && app.Sleep == nil {
+			// Wait for the sleep controller's initial reconcile before probing so startup never
+			// sends traffic through Traefik or probes a scaled-to-zero workload.
+			continue
+		}
+		if !isHTTPURL(app.URL) && !isHTTPURL(app.ProbeURL) && !isHTTPURL(app.InternalProbeURL) {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -155,6 +163,18 @@ func (c *Checker) probeBatch(ctx context.Context, apps []model.App) {
 }
 
 func (c *Checker) probeApp(ctx context.Context, app model.App) (model.AppStatus, int64) {
+	// For sleep-managed apps, probe the internal Service directly so probes bypass Traefik
+	// (preventing false ForwardAuth wakes and avoiding Traefik request counter inflation).
+	if isSleepManaged(app) {
+		if isHTTPURL(app.InternalProbeURL) {
+			status, latency, err := c.probeSingleURL(ctx, app.InternalProbeURL, "")
+			if err == nil {
+				return status, latency
+			}
+		}
+		return model.StatusDown, 0
+	}
+
 	var hostOverride string
 	if parsed, err := url.Parse(app.URL); err == nil && parsed.Host != "" {
 		hostOverride = parsed.Host
@@ -212,6 +232,7 @@ func (c *Checker) doRequest(ctx context.Context, method, rawURL, hostHeader stri
 	if hostHeader != "" {
 		req.Host = hostHeader
 	}
+	req.Header.Set("X-Kluster-Probe", "1")
 
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -224,4 +245,16 @@ func (c *Checker) doRequest(ctx context.Context, method, rawURL, hostHeader stri
 func isHTTPURL(rawURL string) bool {
 	lower := strings.ToLower(strings.TrimSpace(rawURL))
 	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+func isSleepManaged(app model.App) bool {
+	if app.Sleep != nil && app.Sleep.Enabled {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(app.Annotations["kluster.io/sleep"])) {
+	case "true", "1", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }

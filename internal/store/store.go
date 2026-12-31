@@ -15,29 +15,207 @@ type healthState struct {
 	latencyMs int64
 }
 
+type sleepOverlay struct {
+	info           *model.SleepInfo
+	overrideStatus model.AppStatus
+}
+
+type workloadEntry struct {
+	namespace string
+	name      string
+	replicas  int32
+	podLabels map[string]string
+}
+
 // Store holds the normalized in-memory dashboard state and notifies subscribers on changes.
 type Store struct {
-	mu           sync.RWMutex
-	clusterName  string
-	nodeCount    int
-	k8sApps      map[string]model.App
-	resourceApps map[string][]string
-	staticApps   []model.App
-	bookmarks    []model.BookmarkGroup
-	health       map[string]healthState
-	subscribers  map[uint64]chan struct{}
-	nextSubID    uint64
+	mu               sync.RWMutex
+	clusterName      string
+	nodeCount        int
+	sleepEnabled     bool
+	k8sApps          map[string]model.App
+	resourceApps     map[string][]string
+	serviceAnns      map[string]map[string]string
+	serviceSelectors map[string]map[string]string
+	workloads        map[string]workloadEntry
+	staticApps       []model.App
+	bookmarks        []model.BookmarkGroup
+	health           map[string]healthState
+	sleep            map[string]sleepOverlay
+	subscribers      map[uint64]chan struct{}
+	nextSubID        uint64
 }
 
 // New creates an initialized empty Store.
 func New() *Store {
 	return &Store{
-		clusterName:  "homelab",
-		k8sApps:      make(map[string]model.App),
-		resourceApps: make(map[string][]string),
-		health:       make(map[string]healthState),
-		subscribers:  make(map[uint64]chan struct{}),
+		clusterName:      "homelab",
+		k8sApps:          make(map[string]model.App),
+		resourceApps:     make(map[string][]string),
+		serviceAnns:      make(map[string]map[string]string),
+		serviceSelectors: make(map[string]map[string]string),
+		workloads:        make(map[string]workloadEntry),
+		health:           make(map[string]healthState),
+		sleep:            make(map[string]sleepOverlay),
+		subscribers:      make(map[uint64]chan struct{}),
 	}
+}
+
+// SetSleepEnabled records whether the sleep controller is active.
+func (s *Store) SetSleepEnabled(enabled bool) {
+	s.mu.Lock()
+	if s.sleepEnabled != enabled {
+		s.sleepEnabled = enabled
+		s.notifyLocked()
+	}
+	s.mu.Unlock()
+}
+
+// SetServiceAnnotations stores kluster.io/* annotations for a Kubernetes Service (key "namespace/name")
+// so Ingress/HTTPRoute apps targeting that Service can inherit per-backend annotations like kluster.io/sleep.
+func (s *Store) SetServiceAnnotations(serviceKey string, anns map[string]string) {
+	if serviceKey == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(anns) == 0 {
+		if _, existed := s.serviceAnns[serviceKey]; existed {
+			delete(s.serviceAnns, serviceKey)
+			s.notifyLocked()
+		}
+		return
+	}
+
+	prev := s.serviceAnns[serviceKey]
+	if maps.Equal(prev, anns) {
+		return
+	}
+	s.serviceAnns[serviceKey] = maps.Clone(anns)
+	s.notifyLocked()
+}
+
+// DeleteServiceAnnotations removes cached annotations and selector metadata for a deleted Service.
+func (s *Store) DeleteServiceAnnotations(serviceKey string) {
+	if serviceKey == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	if _, existed := s.serviceAnns[serviceKey]; existed {
+		delete(s.serviceAnns, serviceKey)
+		changed = true
+	}
+	if _, existed := s.serviceSelectors[serviceKey]; existed {
+		delete(s.serviceSelectors, serviceKey)
+		changed = true
+	}
+	if changed {
+		s.notifyLocked()
+	}
+}
+
+// SetServiceSelector stores a Service's pod selector (key "namespace/name") so kluster can
+// match Apps to their backing Deployment or StatefulSet replica count.
+func (s *Store) SetServiceSelector(serviceKey string, selector map[string]string) {
+	if serviceKey == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(selector) == 0 {
+		if _, existed := s.serviceSelectors[serviceKey]; existed {
+			delete(s.serviceSelectors, serviceKey)
+			s.notifyLocked()
+		}
+		return
+	}
+	if maps.Equal(s.serviceSelectors[serviceKey], selector) {
+		return
+	}
+	s.serviceSelectors[serviceKey] = maps.Clone(selector)
+	s.notifyLocked()
+}
+
+// SetWorkloadState records a Deployment or StatefulSet's desired replica count and pod template labels.
+func (s *Store) SetWorkloadState(key, namespace, name string, replicas int32, podLabels map[string]string) {
+	if key == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	next := workloadEntry{
+		namespace: namespace,
+		name:      name,
+		replicas:  replicas,
+		podLabels: maps.Clone(podLabels),
+	}
+	if prev, ok := s.workloads[key]; ok &&
+		prev.namespace == next.namespace &&
+		prev.name == next.name &&
+		prev.replicas == next.replicas &&
+		maps.Equal(prev.podLabels, next.podLabels) {
+		return
+	}
+	s.workloads[key] = next
+	s.notifyLocked()
+}
+
+// DeleteWorkloadState removes a deleted Deployment or StatefulSet from replica tracking.
+func (s *Store) DeleteWorkloadState(key string) {
+	if key == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, existed := s.workloads[key]; existed {
+		delete(s.workloads, key)
+		s.notifyLocked()
+	}
+}
+
+// UpdateAppSleep sets or clears SleepInfo and optional status override (sleeping/waking) for an app.
+func (s *Store) UpdateAppSleep(id string, info *model.SleepInfo, overrideStatus model.AppStatus) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if info == nil && overrideStatus == "" {
+		if _, existed := s.sleep[id]; existed {
+			delete(s.sleep, id)
+			s.notifyLocked()
+		}
+		return
+	}
+
+	next := sleepOverlay{
+		info:           cloneSleepInfo(info),
+		overrideStatus: overrideStatus,
+	}
+	if prev, ok := s.sleep[id]; ok && sleepOverlayEqual(prev, next) {
+		return
+	}
+	s.sleep[id] = next
+	s.notifyLocked()
+}
+
+// GetApp returns a single visible app by ID (with effective health, sleep info, and merged service annotations).
+func (s *Store) GetApp(id string) (model.App, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if app, ok := s.k8sApps[id]; ok {
+		return cloneApp(s.withEffectiveStateLocked(app)), true
+	}
+	for _, app := range s.staticApps {
+		if app.ID == id {
+			return cloneApp(s.withEffectiveStateLocked(app)), true
+		}
+	}
+	return model.App{}, false
 }
 
 // SetClusterName configures the cluster display name included in snapshots.
@@ -86,6 +264,7 @@ func (s *Store) ReplaceResourceApps(resourceKey string, apps []model.App) {
 		if _, keep := newSet[oldID]; !keep {
 			delete(s.k8sApps, oldID)
 			delete(s.health, oldID)
+			delete(s.sleep, oldID)
 		}
 	}
 
@@ -115,6 +294,7 @@ func (s *Store) DeleteResourceApps(resourceKey string) {
 		if _, single := s.k8sApps[resourceKey]; single {
 			delete(s.k8sApps, resourceKey)
 			delete(s.health, resourceKey)
+			delete(s.sleep, resourceKey)
 			s.notifyLocked()
 		}
 		return
@@ -123,6 +303,7 @@ func (s *Store) DeleteResourceApps(resourceKey string) {
 	for _, id := range ids {
 		delete(s.k8sApps, id)
 		delete(s.health, id)
+		delete(s.sleep, id)
 	}
 	delete(s.resourceApps, resourceKey)
 	s.notifyLocked()
@@ -204,6 +385,7 @@ func (s *Store) Snapshot() model.DashboardState {
 	var summary model.ClusterSummary
 	summary.ClusterName = s.clusterName
 	summary.NodeCount = s.nodeCount
+	summary.SleepEnabled = s.sleepEnabled
 	summary.TotalApps = len(apps)
 
 	for _, app := range apps {
@@ -215,6 +397,13 @@ func (s *Store) Snapshot() model.DashboardState {
 			summary.OnlineApps++
 		case model.StatusDown:
 			summary.OfflineApps++
+		case model.StatusSleeping:
+			summary.SleepingApps++
+			if app.Sleep != nil && app.Sleep.EstimatedMemMB > 0 {
+				summary.SavedMemoryMB += app.Sleep.EstimatedMemMB
+			}
+		case model.StatusWaking:
+			summary.WakingApps++
 		}
 		switch app.Source {
 		case model.SourceIngress, model.SourceHTTPRoute:
@@ -252,10 +441,10 @@ func (s *Store) collectVisibleAppsLocked() []model.App {
 				continue
 			}
 		}
-		apps = append(apps, cloneApp(s.withEffectiveHealthLocked(app)))
+		apps = append(apps, cloneApp(s.withEffectiveStateLocked(app)))
 	}
 	for _, app := range s.staticApps {
-		apps = append(apps, cloneApp(s.withEffectiveHealthLocked(app)))
+		apps = append(apps, cloneApp(s.withEffectiveStateLocked(app)))
 	}
 	return apps
 }
@@ -292,21 +481,190 @@ func (s *Store) applyStoredHealthLocked(app model.App) model.App {
 	return app
 }
 
-func (s *Store) withEffectiveHealthLocked(app model.App) model.App {
+func (s *Store) withEffectiveStateLocked(app model.App) model.App {
 	if h, ok := s.health[app.ID]; ok {
 		app.Status = h.status
 		app.LatencyMs = h.latencyMs
 	} else if app.Status == "" {
 		app.Status = model.StatusUnknown
 	}
+
+	if app.ServiceKey != "" {
+		if svcAnns := s.serviceAnns[app.ServiceKey]; len(svcAnns) > 0 {
+			merged := maps.Clone(app.Annotations)
+			if merged == nil {
+				merged = make(map[string]string, len(svcAnns))
+			}
+			for k, v := range svcAnns {
+				if strings.HasPrefix(k, "kluster.io/sleep") {
+					merged[k] = v
+				}
+			}
+			app.Annotations = merged
+		}
+	}
+
+	if ov, ok := s.sleep[app.ID]; ok {
+		app.Sleep = cloneSleepInfo(ov.info)
+		if ov.overrideStatus != "" {
+			app.Status = ov.overrideStatus
+			app.LatencyMs = 0
+		}
+	}
+
+	app.ScaledToZero = s.isUserScaledToZeroLocked(app)
 	return app
+}
+
+// isUserScaledToZeroLocked reports true when a non-sleep-managed Kubernetes app's
+// backing Deployment or StatefulSet has desired spec.replicas == 0.
+func (s *Store) isUserScaledToZeroLocked(app model.App) bool {
+	if app.Source == model.SourceStatic {
+		return false
+	}
+	if app.Sleep != nil && app.Sleep.Enabled {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(app.Annotations["kluster.io/sleep"]), "true") {
+		return false
+	}
+	if len(s.workloads) == 0 {
+		return false
+	}
+
+	ns := app.Namespace
+	var svcName string
+	if app.ServiceKey != "" {
+		if kns, ksvc, ok := strings.Cut(app.ServiceKey, "/"); ok {
+			ns = kns
+			svcName = ksvc
+		}
+	}
+	if ns == "" {
+		return false
+	}
+
+	// 1. Match via Service.Spec.Selector against workload pod template labels.
+	if app.ServiceKey != "" {
+		if sel := s.serviceSelectors[app.ServiceKey]; len(sel) > 0 {
+			matchedAny := false
+			for _, w := range s.workloads {
+				if w.namespace != ns {
+					continue
+				}
+				if selectorMatchesLabels(sel, w.podLabels) {
+					matchedAny = true
+					if w.replicas > 0 {
+						return false
+					}
+				}
+			}
+			if matchedAny {
+				return true
+			}
+		}
+	}
+
+	// 2. Fallback: exact-name Deployment or StatefulSet matching the target Service.
+	if svcName == "" {
+		svcName = app.ResourceName
+	}
+	if svcName != "" {
+		matchedAny := false
+		for _, w := range s.workloads {
+			if w.namespace == ns && w.name == svcName {
+				matchedAny = true
+				if w.replicas > 0 {
+					return false
+				}
+			}
+		}
+		if matchedAny {
+			return true
+		}
+	}
+	return false
+}
+
+func selectorMatchesLabels(selector, lbls map[string]string) bool {
+	if len(selector) == 0 || len(lbls) < len(selector) {
+		return false
+	}
+	for k, v := range selector {
+		if lbls[k] != v {
+			return false
+		}
+	}
+	return true
 }
 
 func cloneApp(app model.App) model.App {
 	if len(app.Annotations) > 0 {
 		app.Annotations = maps.Clone(app.Annotations)
 	}
+	if app.Sleep != nil {
+		app.Sleep = cloneSleepInfo(app.Sleep)
+	}
 	return app
+}
+
+func cloneSleepInfo(in *model.SleepInfo) *model.SleepInfo {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if in.LastActiveAt != nil {
+		t := *in.LastActiveAt
+		cp.LastActiveAt = &t
+	}
+	if in.SleepingSince != nil {
+		t := *in.SleepingSince
+		cp.SleepingSince = &t
+	}
+	if in.WakingSince != nil {
+		t := *in.WakingSince
+		cp.WakingSince = &t
+	}
+	return &cp
+}
+
+func sleepOverlayEqual(a, b sleepOverlay) bool {
+	if a.overrideStatus != b.overrideStatus {
+		return false
+	}
+	if a.info == nil && b.info == nil {
+		return true
+	}
+	if a.info == nil || b.info == nil {
+		return false
+	}
+	ai, bi := a.info, b.info
+	return ai.Enabled == bi.Enabled &&
+		ai.TargetKind == bi.TargetKind &&
+		ai.TargetNamespace == bi.TargetNamespace &&
+		ai.TargetName == bi.TargetName &&
+		ai.DesiredReplicas == bi.DesiredReplicas &&
+		ai.ReadyReplicas == bi.ReadyReplicas &&
+		ai.RestoreReplicas == bi.RestoreReplicas &&
+		ai.IdleTimeoutSec == bi.IdleTimeoutSec &&
+		ai.IdleRemainingSec == bi.IdleRemainingSec &&
+		ai.Pinned == bi.Pinned &&
+		ai.WakePhase == bi.WakePhase &&
+		ai.WakeError == bi.WakeError &&
+		ai.EstimatedMemMB == bi.EstimatedMemMB &&
+		timePtrEqual(ai.LastActiveAt, bi.LastActiveAt) &&
+		timePtrEqual(ai.SleepingSince, bi.SleepingSince) &&
+		timePtrEqual(ai.WakingSince, bi.WakingSince)
+}
+
+func timePtrEqual(a, b *time.Time) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Equal(*b)
 }
 
 func (s *Store) notifyLocked() {
