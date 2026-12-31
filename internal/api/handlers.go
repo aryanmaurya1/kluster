@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,8 +28,17 @@ type SleepController interface {
 	CheckAndWakeForHost(ctx context.Context, rawHost, reqPath string) sleep.WakeCheckResult
 	Wake(ctx context.Context, appID string) error
 	Sleep(ctx context.Context, appID string) error
-	SetPin(appID string, pinned bool) error
+	SetPin(appID string, pinned bool, duration time.Duration) error
+	SetIdleTimeout(ctx context.Context, appID string, idle time.Duration) error
+	SleepGroup(ctx context.Context, group string, all bool) ([]string, []string)
 	SubscribeWake(appID string) (sleep.WakeProgress, <-chan sleep.WakeProgress, func(), error)
+}
+
+// WorkloadOperator defines pod diagnostics, live log tailing, and rolling restart operations.
+type WorkloadOperator interface {
+	GetDiagnostics(ctx context.Context, appID, podName, containerName string, tailLines int64) (model.AppDiagnostics, error)
+	StreamLogs(ctx context.Context, appID, podName, containerName string, tailLines int64, onLine func(string) error) error
+	Restart(ctx context.Context, appID string) (string, error)
 }
 
 const defaultCSP = "default-src 'self'; img-src 'self' https: http: data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
@@ -51,6 +61,7 @@ type Server struct {
 	store     *store.Store
 	readyFn   ReadinessCheck
 	sleep     SleepController
+	workloads WorkloadOperator
 }
 
 // NewServer creates a new API server backed by the given Store and readiness check.
@@ -70,6 +81,11 @@ func (s *Server) SetSleepController(ctrl SleepController) {
 	s.sleep = ctrl
 }
 
+// SetWorkloadOps attaches the optional Kubernetes pod diagnostics, log streaming, and restart operator.
+func (s *Server) SetWorkloadOps(ops WorkloadOperator) {
+	s.workloads = ops
+}
+
 // RegisterRoutes registers API and probe routes on the given ServeMux.
 func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/health", s.handleHealth)
@@ -85,6 +101,11 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/apps/wake", s.handleAppWake)
 	mux.HandleFunc("POST /api/apps/sleep", s.handleAppSleep)
 	mux.HandleFunc("POST /api/apps/pin", s.handleAppPin)
+	mux.HandleFunc("POST /api/apps/idle", s.handleAppIdle)
+	mux.HandleFunc("POST /api/apps/sleep-group", s.handleSleepGroup)
+	mux.HandleFunc("GET /api/apps/diagnostics", s.handleAppDiagnostics)
+	mux.HandleFunc("GET /api/apps/logs/stream", s.handleAppLogStream)
+	mux.HandleFunc("POST /api/apps/restart", s.handleAppRestart)
 	mux.HandleFunc("GET /api/wake/events", s.handleWakeEvents)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /readyz", s.handleReady)
@@ -300,8 +321,19 @@ type appIDRequest struct {
 }
 
 type appPinRequest struct {
-	ID     string `json:"id"`
-	Pinned bool   `json:"pinned"`
+	ID          string `json:"id"`
+	Pinned      bool   `json:"pinned"`
+	DurationSec int64  `json:"durationSec,omitempty"`
+}
+
+type appIdleRequest struct {
+	ID   string `json:"id"`
+	Idle string `json:"idle"`
+}
+
+type sleepGroupRequest struct {
+	Group string `json:"group,omitempty"`
+	All   bool   `json:"all,omitempty"`
 }
 
 func (s *Server) handleAppWake(w http.ResponseWriter, r *http.Request) {
@@ -348,11 +380,149 @@ func (s *Server) handleAppPin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid app id is required"})
 		return
 	}
-	if err := s.sleep.SetPin(req.ID, req.Pinned); err != nil {
+	var dur time.Duration
+	if req.DurationSec > 0 {
+		dur = time.Duration(req.DurationSec) * time.Second
+	}
+	if err := s.sleep.SetPin(req.ID, req.Pinned, dur); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": req.ID, "pinned": req.Pinned})
+	writeJSON(w, http.StatusOK, map[string]any{"id": req.ID, "pinned": req.Pinned, "durationSec": req.DurationSec})
+}
+
+func (s *Server) handleAppIdle(w http.ResponseWriter, r *http.Request) {
+	if s.sleep == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "sleep controller is disabled"})
+		return
+	}
+	var req appIdleRequest
+	if err := decodeJSONBody(w, r, &req); err != nil || strings.TrimSpace(req.ID) == "" || strings.TrimSpace(req.Idle) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid app id and idle duration are required"})
+		return
+	}
+	dur, err := time.ParseDuration(strings.TrimSpace(req.Idle))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid idle duration (example: 15m, 1h)"})
+		return
+	}
+	if err := s.sleep.SetIdleTimeout(r.Context(), req.ID, dur); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": req.ID, "idle": strings.TrimSpace(req.Idle)})
+}
+
+func (s *Server) handleSleepGroup(w http.ResponseWriter, r *http.Request) {
+	if s.sleep == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "sleep controller is disabled"})
+		return
+	}
+	var req sleepGroupRequest
+	if err := decodeJSONBody(w, r, &req); err != nil || (!req.All && strings.TrimSpace(req.Group) == "") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "specify group or all=true"})
+		return
+	}
+	slept, skipped := s.sleep.SleepGroup(r.Context(), req.Group, req.All)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"slept":   slept,
+		"skipped": skipped,
+	})
+}
+
+func (s *Server) handleAppDiagnostics(w http.ResponseWriter, r *http.Request) {
+	if s.workloads == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "kubernetes diagnostics unavailable"})
+		return
+	}
+	appID := strings.TrimSpace(r.URL.Query().Get("id"))
+	if appID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing id parameter"})
+		return
+	}
+	podName := strings.TrimSpace(r.URL.Query().Get("pod"))
+	containerName := strings.TrimSpace(r.URL.Query().Get("container"))
+	var tail int64 = 100
+	if rawTail := strings.TrimSpace(r.URL.Query().Get("tail")); rawTail != "" {
+		if parsed, err := strconv.ParseInt(rawTail, 10, 64); err == nil && parsed > 0 {
+			tail = parsed
+		}
+	}
+
+	diag, err := s.workloads.GetDiagnostics(r.Context(), appID, podName, containerName, tail)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, diag)
+}
+
+func (s *Server) handleAppLogStream(w http.ResponseWriter, r *http.Request) {
+	if s.workloads == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "kubernetes log streaming unavailable"})
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+
+	appID := strings.TrimSpace(r.URL.Query().Get("id"))
+	if appID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing id parameter"})
+		return
+	}
+	podName := strings.TrimSpace(r.URL.Query().Get("pod"))
+	containerName := strings.TrimSpace(r.URL.Query().Get("container"))
+	var tail int64 = 60
+	if rawTail := strings.TrimSpace(r.URL.Query().Get("tail")); rawTail != "" {
+		if parsed, err := strconv.ParseInt(rawTail, 10, 64); err == nil && parsed > 0 {
+			tail = parsed
+		}
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	_, _ = fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
+
+	err := s.workloads.StreamLogs(r.Context(), appID, podName, containerName, tail, func(line string) error {
+		payload, err := json.Marshal(map[string]string{"line": line})
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "event: log\ndata: %s\n\n", payload); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	})
+	if err != nil && r.Context().Err() == nil {
+		payload, _ := json.Marshal(map[string]string{"error": err.Error()})
+		_, _ = fmt.Fprintf(w, "event: logerror\ndata: %s\n\n", payload)
+		flusher.Flush()
+	}
+}
+
+func (s *Server) handleAppRestart(w http.ResponseWriter, r *http.Request) {
+	if s.workloads == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "kubernetes workload control unavailable"})
+		return
+	}
+	var req appIDRequest
+	if err := decodeJSONBody(w, r, &req); err != nil || strings.TrimSpace(req.ID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid app id is required"})
+		return
+	}
+	targetRef, err := s.workloads.Restart(r.Context(), req.ID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "restarting", "id": req.ID, "target": targetRef})
 }
 
 func (s *Server) handleWakeEvents(w http.ResponseWriter, r *http.Request) {

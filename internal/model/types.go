@@ -25,12 +25,79 @@ type SleepInfo struct {
 	IdleTimeoutSec   int64      `json:"idleTimeoutSec"`
 	IdleRemainingSec int64      `json:"idleRemainingSec,omitempty"`
 	Pinned           bool       `json:"pinned"`
+	PinnedUntil      *time.Time `json:"pinnedUntil,omitempty"`
+	SleepSchedule    string     `json:"sleepSchedule,omitempty"`
+	InQuietHours     bool       `json:"inQuietHours,omitempty"`
 	LastActiveAt     *time.Time `json:"lastActiveAt,omitempty"`
 	SleepingSince    *time.Time `json:"sleepingSince,omitempty"`
 	WakingSince      *time.Time `json:"wakingSince,omitempty"`
 	WakePhase        string     `json:"wakePhase,omitempty"`
 	WakeError        string     `json:"wakeError,omitempty"`
 	EstimatedMemMB   int64      `json:"estimatedMemMB,omitempty"`
+	MeasuredMemMB    int64      `json:"measuredMemMB,omitempty"`
+}
+
+// NodeMetric holds live CPU, memory, and pod counts for a Kubernetes node.
+type NodeMetric struct {
+	Name              string `json:"name"`
+	Ready             bool   `json:"ready"`
+	CPUMillis         int64  `json:"cpuMillis"`
+	CPUCapacityMillis int64  `json:"cpuCapacityMillis"`
+	CPUPercent        int    `json:"cpuPercent"`
+	MemUsedMB         int64  `json:"memUsedMB"`
+	MemCapacityMB     int64  `json:"memCapacityMB"`
+	MemPercent        int    `json:"memPercent"`
+	PodCount          int    `json:"podCount"`
+}
+
+// AppMetrics holds live pod resource usage and health telemetry for an app.
+type AppMetrics struct {
+	CPUMillis int64  `json:"cpuMillis"`
+	MemoryMB  int64  `json:"memoryMB"`
+	PodCount  int    `json:"podCount"`
+	ReadyPods int    `json:"readyPods"`
+	Restarts  int32  `json:"restarts"`
+	PodStatus string `json:"podStatus,omitempty"`
+	PodName   string `json:"podName,omitempty"`
+}
+
+// PodDiagnostic describes a single pod backing an app for the ServiceInspector Logs & Events tab.
+type PodDiagnostic struct {
+	Name                 string     `json:"name"`
+	Phase                string     `json:"phase"`
+	Ready                bool       `json:"ready"`
+	Restarts             int32      `json:"restarts"`
+	WaitingReason        string     `json:"waitingReason,omitempty"`
+	LastTerminatedReason string     `json:"lastTerminatedReason,omitempty"`
+	NodeName             string     `json:"nodeName,omitempty"`
+	StartedAt            *time.Time `json:"startedAt,omitempty"`
+	Containers           []string   `json:"containers"`
+}
+
+// EventDiagnostic represents a recent Kubernetes event for a pod or workload.
+type EventDiagnostic struct {
+	Type     string     `json:"type"`
+	Reason   string     `json:"reason"`
+	Message  string     `json:"message"`
+	Count    int32      `json:"count"`
+	LastSeen *time.Time `json:"lastSeen,omitempty"`
+}
+
+// AppDiagnostics is returned by GET /api/apps/diagnostics.
+type AppDiagnostics struct {
+	AppID           string            `json:"appId"`
+	TargetKind      string            `json:"targetKind,omitempty"`
+	TargetNamespace string            `json:"targetNamespace,omitempty"`
+	TargetName      string            `json:"targetName,omitempty"`
+	DesiredReplicas int32             `json:"desiredReplicas"`
+	ReadyReplicas   int32             `json:"readyReplicas"`
+	CanRestart      bool              `json:"canRestart"`
+	SelectedPod     string            `json:"selectedPod,omitempty"`
+	SelectedCont    string            `json:"selectedContainer,omitempty"`
+	Pods            []PodDiagnostic   `json:"pods"`
+	Events          []EventDiagnostic `json:"events"`
+	LogLines        []string          `json:"logLines"`
+	LogError        string            `json:"logError,omitempty"`
 }
 
 // AppSource identifies where an app entry originated.
@@ -70,6 +137,7 @@ type App struct {
 	DiscoveredAt    *time.Time        `json:"discoveredAt,omitempty"`
 	ScaledToZero    bool              `json:"scaledToZero,omitempty"`
 	Sleep           *SleepInfo        `json:"sleep,omitempty"`
+	Metrics         *AppMetrics       `json:"metrics,omitempty"`
 }
 
 // BookmarkItem represents an external bookmark link.
@@ -106,6 +174,7 @@ type ClusterSummary struct {
 type DashboardState struct {
 	GeneratedAt time.Time       `json:"generatedAt"`
 	Summary     ClusterSummary  `json:"summary"`
+	Nodes       []NodeMetric    `json:"nodes,omitempty"`
 	Apps        []App           `json:"apps"`
 	Bookmarks   []BookmarkGroup `json:"bookmarks"`
 }

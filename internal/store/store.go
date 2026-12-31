@@ -42,6 +42,9 @@ type Store struct {
 	bookmarks        []model.BookmarkGroup
 	health           map[string]healthState
 	sleep            map[string]sleepOverlay
+	nodes            []model.NodeMetric
+	appMetrics       map[string]model.AppMetrics
+	lastMeasuredMem  map[string]int64
 	subscribers      map[uint64]chan struct{}
 	nextSubID        uint64
 }
@@ -57,8 +60,65 @@ func New() *Store {
 		workloads:        make(map[string]workloadEntry),
 		health:           make(map[string]healthState),
 		sleep:            make(map[string]sleepOverlay),
+		appMetrics:       make(map[string]model.AppMetrics),
+		lastMeasuredMem:  make(map[string]int64),
 		subscribers:      make(map[uint64]chan struct{}),
 	}
+}
+
+// SetNodeMetrics updates live cluster node telemetry and notifies subscribers on change.
+func (s *Store) SetNodeMetrics(nodes []model.NodeMetric) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slices.Equal(s.nodes, nodes) {
+		return
+	}
+	s.nodes = slices.Clone(nodes)
+	if len(nodes) > 0 {
+		s.nodeCount = len(nodes)
+	}
+	s.notifyLocked()
+}
+
+// SetAppMetrics replaces live per-app pod resource telemetry and remembers last measured memory
+// for accurate RAM-saved estimates when sleep-managed workloads scale to 0.
+func (s *Store) SetAppMetrics(metrics map[string]model.AppMetrics) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	changed := false
+	for id, m := range metrics {
+		if m.MemoryMB > 0 {
+			s.lastMeasuredMem[id] = m.MemoryMB
+		}
+		if prev, ok := s.appMetrics[id]; !ok || prev != m {
+			changed = true
+		}
+	}
+	if len(metrics) != len(s.appMetrics) {
+		changed = true
+	}
+	s.appMetrics = maps.Clone(metrics)
+	if s.appMetrics == nil {
+		s.appMetrics = make(map[string]model.AppMetrics)
+	}
+	if changed {
+		s.notifyLocked()
+	}
+}
+
+// LastMeasuredMemoryMB returns the last live metrics-server working-set memory (in MB) seen for an app.
+func (s *Store) LastMeasuredMemoryMB(appID string) int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastMeasuredMem[appID]
+}
+
+// ServiceSelector returns a copy of the cached Kubernetes Service selector for "namespace/name".
+func (s *Store) ServiceSelector(serviceKey string) map[string]string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return maps.Clone(s.serviceSelectors[serviceKey])
 }
 
 // SetSleepEnabled records whether the sleep controller is active.
@@ -419,6 +479,7 @@ func (s *Store) Snapshot() model.DashboardState {
 	return model.DashboardState{
 		GeneratedAt: time.Now().UTC(),
 		Summary:     summary,
+		Nodes:       slices.Clone(s.nodes),
 		Apps:        apps,
 		Bookmarks:   cloneBookmarks(s.bookmarks),
 	}
@@ -510,6 +571,11 @@ func (s *Store) withEffectiveStateLocked(app model.App) model.App {
 			app.Status = ov.overrideStatus
 			app.LatencyMs = 0
 		}
+	}
+
+	if m, ok := s.appMetrics[app.ID]; ok {
+		cp := m
+		app.Metrics = &cp
 	}
 
 	app.ScaledToZero = s.isUserScaledToZeroLocked(app)
@@ -605,6 +671,10 @@ func cloneApp(app model.App) model.App {
 	if app.Sleep != nil {
 		app.Sleep = cloneSleepInfo(app.Sleep)
 	}
+	if app.Metrics != nil {
+		cp := *app.Metrics
+		app.Metrics = &cp
+	}
 	return app
 }
 
@@ -613,6 +683,10 @@ func cloneSleepInfo(in *model.SleepInfo) *model.SleepInfo {
 		return nil
 	}
 	cp := *in
+	if in.PinnedUntil != nil {
+		t := *in.PinnedUntil
+		cp.PinnedUntil = &t
+	}
 	if in.LastActiveAt != nil {
 		t := *in.LastActiveAt
 		cp.LastActiveAt = &t
@@ -649,9 +723,13 @@ func sleepOverlayEqual(a, b sleepOverlay) bool {
 		ai.IdleTimeoutSec == bi.IdleTimeoutSec &&
 		ai.IdleRemainingSec == bi.IdleRemainingSec &&
 		ai.Pinned == bi.Pinned &&
+		ai.SleepSchedule == bi.SleepSchedule &&
+		ai.InQuietHours == bi.InQuietHours &&
 		ai.WakePhase == bi.WakePhase &&
 		ai.WakeError == bi.WakeError &&
 		ai.EstimatedMemMB == bi.EstimatedMemMB &&
+		ai.MeasuredMemMB == bi.MeasuredMemMB &&
+		timePtrEqual(ai.PinnedUntil, bi.PinnedUntil) &&
 		timePtrEqual(ai.LastActiveAt, bi.LastActiveAt) &&
 		timePtrEqual(ai.SleepingSince, bi.SleepingSince) &&
 		timePtrEqual(ai.WakingSince, bi.WakingSince)

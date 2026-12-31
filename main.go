@@ -17,6 +17,7 @@ import (
 	"github.com/aryanmaurya1/kluster/internal/config"
 	"github.com/aryanmaurya1/kluster/internal/health"
 	"github.com/aryanmaurya1/kluster/internal/k8s"
+	"github.com/aryanmaurya1/kluster/internal/metrics"
 	"github.com/aryanmaurya1/kluster/internal/sleep"
 	"github.com/aryanmaurya1/kluster/internal/static"
 	"github.com/aryanmaurya1/kluster/internal/store"
@@ -57,6 +58,7 @@ func main() {
 
 	var readyFn api.ReadinessCheck
 	var sleepCtrl *sleep.Controller
+	var workloadOps *k8s.WorkloadOps
 	if clients, err := k8s.NewClients(); err != nil {
 		log.Printf("warning: kubernetes client unavailable (%v); running without cluster discovery", err)
 	} else {
@@ -69,6 +71,19 @@ func main() {
 				log.Printf("kubernetes watcher stopped: %v", err)
 			}
 		}()
+
+		workloadOps = k8s.NewWorkloadOps(clients.Typed, st, cfg.Sleep.ProtectedNamespaces, cfg.Sleep.Enabled)
+
+		if cfg.Metrics.Enabled {
+			metricsCollector := metrics.NewCollector(clients.Typed, st, cfg.Metrics)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := metricsCollector.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+					log.Printf("metrics collector stopped: %v", err)
+				}
+			}()
+		}
 
 		if cfg.Sleep.Enabled {
 			scaler := sleep.NewK8sScaler(clients.Typed)
@@ -95,6 +110,9 @@ func main() {
 	apiServer := api.NewServer(st, readyFn)
 	if sleepCtrl != nil {
 		apiServer.SetSleepController(sleepCtrl)
+	}
+	if workloadOps != nil {
+		apiServer.SetWorkloadOps(workloadOps)
 	}
 	apiServer.RegisterRoutes(mux)
 

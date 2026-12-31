@@ -138,6 +138,10 @@ func (f *fakeScaler) FetchRecentLogs(_ context.Context, _ WorkloadTarget, _ stri
 	return []string{"starting browser container..."}, nil
 }
 
+func (f *fakeScaler) SetIdleAnnotation(_ context.Context, _ model.App, _ string) error {
+	return nil
+}
+
 type fakeScraper struct {
 	mu   sync.Mutex
 	snap MetricsSnapshot
@@ -271,7 +275,7 @@ func TestControllerAutoSleepPinAndWakeOnHTTP(t *testing.T) {
 	}
 
 	// Pinning prevents future auto-sleep.
-	if err := ctrl.SetPin(appID, true); err != nil {
+	if err := ctrl.SetPin(appID, true, 0); err != nil {
 		t.Fatalf("SetPin failed: %v", err)
 	}
 	now = now.Add(30 * time.Minute)
@@ -397,5 +401,85 @@ func TestControllerWaitsForHTTPReadinessBeforeCompletingWake(t *testing.T) {
 		case <-readyDeadline:
 			t.Fatal("timed out waiting for Ready=true once HTTP returned 200")
 		}
+	}
+}
+
+func TestTimedPinQuietHoursGroupSleepAndIdleEdit(t *testing.T) {
+	// Test quiet hours helper for both same-day and midnight-wrapping schedules.
+	t0300 := time.Date(2027, 1, 1, 3, 0, 0, 0, time.UTC)
+	t1400 := time.Date(2027, 1, 1, 14, 0, 0, 0, time.UTC)
+	if !inQuietHours("00:00-08:00@UTC", t0300) {
+		t.Fatal("expected 03:00 UTC to be in 00:00-08:00@UTC")
+	}
+	if inQuietHours("00:00-08:00@UTC", t1400) {
+		t.Fatal("expected 14:00 UTC not to be in 00:00-08:00@UTC")
+	}
+	if !inQuietHours("23:00-07:00@UTC", t0300) {
+		t.Fatal("expected 03:00 UTC to be in midnight-wrapping 23:00-07:00@UTC")
+	}
+
+	st := store.New()
+	appID := "ingress/ctnr/ctnr/brave-lab-local"
+	st.ReplaceResourceApps("ingress/ctnr/ctnr", []model.App{
+		{
+			ID:        appID,
+			Name:      "Brave",
+			Group:     "Dev & Tools",
+			URL:       "http://brave.lab.local",
+			Namespace: "ctnr",
+			Source:    model.SourceIngress,
+			Annotations: map[string]string{
+				"kluster.io/sleep":      "true",
+				"kluster.io/sleep-idle": "30m",
+			},
+		},
+	})
+	// Record real measured memory from metrics-server.
+	st.SetAppMetrics(map[string]model.AppMetrics{
+		appID: {MemoryMB: 780, CPUMillis: 120, PodCount: 1, ReadyPods: 1},
+	})
+
+	scaler := &fakeScaler{
+		target: WorkloadTarget{Kind: "Deployment", Namespace: "ctnr", Name: "brave"},
+		state:  WorkloadState{DesiredReplicas: 1, ReadyReplicas: 1, EstimatedMemMB: 256},
+	}
+
+	now := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	ctrl := NewController(config.SleepConfig{Enabled: true, DefaultIdle: 20 * time.Minute}, st, scaler, nil)
+	ctrl.nowFn = func() time.Time { return now }
+	ctrl.ReconcileOnce(context.Background())
+
+	// Verify measured memory overrides static 256 MB estimate.
+	app, _ := st.GetApp(appID)
+	if app.Sleep == nil || app.Sleep.EstimatedMemMB != 780 || app.Sleep.MeasuredMemMB != 780 {
+		t.Fatalf("expected measured 780MB to override 256MB estimate, got %+v", app.Sleep)
+	}
+
+	// Timed pin for 1h prevents sleep at +45m, then expires at +65m.
+	if err := ctrl.SetPin(appID, true, time.Hour); err != nil {
+		t.Fatalf("SetPin(1h) failed: %v", err)
+	}
+	now = now.Add(45 * time.Minute)
+	ctrl.ReconcileOnce(context.Background())
+	if scaler.scaleDnCnt != 0 {
+		t.Fatalf("expected timed pin to keep app awake at +45m")
+	}
+
+	// Update idle timeout to 5m via SetIdleTimeout.
+	if err := ctrl.SetIdleTimeout(context.Background(), appID, 5*time.Minute); err != nil {
+		t.Fatalf("SetIdleTimeout failed: %v", err)
+	}
+	// Advance past 1h pin expiration -> pin clears; advance another 6m -> auto-sleeps!
+	now = now.Add(20 * time.Minute)
+	ctrl.ReconcileOnce(context.Background())
+	app, _ = st.GetApp(appID)
+	if app.Sleep.Pinned {
+		t.Fatal("expected timed pin to expire after 1h")
+	}
+
+	// Test SleepGroup sleeps awake unpinned apps in group.
+	slept, _ := ctrl.SleepGroup(context.Background(), "Dev & Tools", false)
+	if len(slept) != 1 || slept[0] != appID {
+		t.Fatalf("expected SleepGroup to sleep brave, got slept=%v", slept)
 	}
 }

@@ -64,6 +64,7 @@ type Scaler interface {
 	ScaleUp(ctx context.Context, target WorkloadTarget, replicas int32) error
 	ScaleDown(ctx context.Context, target WorkloadTarget) (int32, error)
 	FetchRecentLogs(ctx context.Context, target WorkloadTarget, podName string, tailLines int64) ([]string, error)
+	SetIdleAnnotation(ctx context.Context, app model.App, idleValue string) error
 }
 
 // K8sScaler implements Scaler against Kubernetes Deployments and StatefulSets (never VMs).
@@ -406,6 +407,34 @@ func (s *K8sScaler) FetchRecentLogs(ctx context.Context, target WorkloadTarget, 
 		lines = append(lines, scanner.Text())
 	}
 	return lines, nil
+}
+
+// SetIdleAnnotation persists kluster.io/sleep-idle on the app's backing Service (or Ingress fallback).
+func (s *K8sScaler) SetIdleAnnotation(ctx context.Context, app model.App, idleValue string) error {
+	if s.typed == nil {
+		return errors.New("kubernetes client unavailable")
+	}
+	patchBytes, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{
+			"annotations": map[string]string{
+				"kluster.io/sleep-idle": idleValue,
+			},
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	if ns, svcName := parseAppServiceRef(app); ns != "" && svcName != "" {
+		if _, err := s.typed.CoreV1().Services(ns).Patch(ctx, svcName, types.MergePatchType, patchBytes, metav1.PatchOptions{}); err == nil {
+			return nil
+		}
+	}
+	if app.Source == model.SourceIngress && app.Namespace != "" && app.ResourceName != "" {
+		_, err := s.typed.NetworkingV1().Ingresses(app.Namespace).Patch(ctx, app.ResourceName, types.MergePatchType, patchBytes, metav1.PatchOptions{})
+		return err
+	}
+	return fmt.Errorf("cannot persist idle timeout for %s", app.ID)
 }
 
 func parseAppServiceRef(app model.App) (string, string) {

@@ -56,8 +56,11 @@ type managedEntry struct {
 	target              WorkloadTarget
 	targetResolved      bool
 	idleTimeout         time.Duration
+	idleExplicit        bool
+	sleepSchedule       string
 	pinned              bool
 	pinnedExplicit      bool // user toggled pin at runtime; overrides annotation until cleared
+	pinnedUntil         *time.Time
 	memOverrideMB       int64
 	state               WorkloadState
 	status              model.AppStatus
@@ -243,7 +246,10 @@ func (c *Controller) syncAppsFromStore(ctx context.Context) {
 		entry.app = app
 		entry.host, entry.pathPrefix = parseHostAndPath(app.URL)
 		entry.serviceNamespace, entry.serviceName, entry.servicePort = parseServiceMeta(app)
-		entry.idleTimeout = parseIdleDuration(app.Annotations["kluster.io/sleep-idle"], c.cfg.DefaultIdle)
+		if !entry.idleExplicit {
+			entry.idleTimeout = parseIdleDuration(app.Annotations["kluster.io/sleep-idle"], c.cfg.DefaultIdle)
+		}
+		entry.sleepSchedule = strings.TrimSpace(app.Annotations["kluster.io/sleep-schedule"])
 		entry.memOverrideMB = parsePositiveInt64(app.Annotations["kluster.io/sleep-memory-mb"])
 		if !entry.pinnedExplicit {
 			entry.pinned = parseTruth(app.Annotations["kluster.io/sleep-pin"])
@@ -370,6 +376,12 @@ func (c *Controller) reconcileApp(ctx context.Context, id string, metrics Metric
 			// Wait for startWakeLoop to verify the HTTP endpoint is actually serving before marking up.
 			break
 		}
+		// Automatically expire timed pins once their deadline passes.
+		if entry.pinned && entry.pinnedUntil != nil && !now.Before(*entry.pinnedUntil) {
+			entry.pinned = false
+			entry.pinnedUntil = nil
+			entry.lastActiveAt = now
+		}
 		entry.sleepingSince = nil
 		if entry.status != model.StatusUp {
 			entry.lastActiveAt = now
@@ -378,10 +390,14 @@ func (c *Controller) reconcileApp(ctx context.Context, id string, metrics Metric
 		entry.wakingSince = nil
 		entry.wakeError = ""
 		entry.status = model.StatusUp
+		effectiveIdle := entry.idleTimeout
+		if inQuietHours(entry.sleepSchedule, now) && effectiveIdle > 2*time.Minute {
+			effectiveIdle = 2 * time.Minute
+		}
 		if !entry.pinned &&
 			!c.isProtectedNamespace(target.Namespace) &&
 			entry.openConnections <= 0 &&
-			now.Sub(entry.lastActiveAt) >= entry.idleTimeout {
+			now.Sub(entry.lastActiveAt) >= effectiveIdle {
 			shouldAutoSleep = true
 		}
 	default:
@@ -592,7 +608,8 @@ func (c *Controller) Sleep(ctx context.Context, appID string) error {
 }
 
 // SetPin pins or unpins a sleep-managed app to prevent/allow automatic idle sleep.
-func (c *Controller) SetPin(appID string, pinned bool) error {
+// A positive duration sets a timed pin that expires automatically; 0 pins indefinitely.
+func (c *Controller) SetPin(appID string, pinned bool, duration time.Duration) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -600,13 +617,81 @@ func (c *Controller) SetPin(appID string, pinned bool) error {
 	if !ok {
 		return fmt.Errorf("app %q is not sleep-enabled", appID)
 	}
+	now := c.nowFn()
 	entry.pinned = pinned
 	entry.pinnedExplicit = true
-	if !pinned {
-		entry.lastActiveAt = c.nowFn()
+	if pinned && duration > 0 {
+		until := now.Add(duration)
+		entry.pinnedUntil = &until
+	} else {
+		entry.pinnedUntil = nil
+		if !pinned {
+			entry.lastActiveAt = now
+		}
 	}
 	c.pushStoreLocked(entry)
 	return nil
+}
+
+// SetIdleTimeout updates an app's idle timeout in memory and persists kluster.io/sleep-idle on its Service/Ingress.
+func (c *Controller) SetIdleTimeout(ctx context.Context, appID string, idle time.Duration) error {
+	if idle < 30*time.Second || idle > 24*time.Hour {
+		return errors.New("idle timeout must be between 30s and 24h")
+	}
+
+	c.mu.Lock()
+	entry, ok := c.entries[appID]
+	if !ok {
+		c.mu.Unlock()
+		return fmt.Errorf("app %q is not sleep-enabled", appID)
+	}
+	app := entry.app
+	c.mu.Unlock()
+
+	idleStr := formatShortDuration(idle)
+	if c.scaler != nil {
+		if err := c.scaler.SetIdleAnnotation(ctx, app, idleStr); err != nil {
+			log.Printf("sleep: warning persisting idle timeout %s on %s: %v", idleStr, appID, err)
+		}
+	}
+
+	c.mu.Lock()
+	if e, exists := c.entries[appID]; exists {
+		e.idleTimeout = idle
+		e.idleExplicit = true
+		c.pushStoreLocked(e)
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+// SleepGroup sleeps all currently awake, unpinned, non-protected sleep-enabled apps in a group (or all groups if all==true).
+func (c *Controller) SleepGroup(ctx context.Context, group string, all bool) ([]string, []string) {
+	c.mu.RLock()
+	var targets []string
+	var skipped []string
+	targetGroup := strings.TrimSpace(group)
+	for id, entry := range c.entries {
+		if !all && !strings.EqualFold(entry.app.Group, targetGroup) {
+			continue
+		}
+		if entry.status != model.StatusUp || entry.pinned || c.isProtectedNamespace(entry.target.Namespace) {
+			skipped = append(skipped, entry.app.Name)
+			continue
+		}
+		targets = append(targets, id)
+	}
+	c.mu.RUnlock()
+
+	var slept []string
+	for _, id := range targets {
+		if err := c.Sleep(ctx, id); err != nil {
+			skipped = append(skipped, id)
+		} else {
+			slept = append(slept, id)
+		}
+	}
+	return slept, skipped
 }
 
 // SubscribeWake subscribes to live SSE progress updates for a waking app.
@@ -826,14 +911,24 @@ func (c *Controller) broadcastProgressLocked(entry *managedEntry, ready bool, ph
 
 func (c *Controller) pushStoreLocked(entry *managedEntry) {
 	now := c.nowFn()
+	measuredMem := c.store.LastMeasuredMemoryMB(entry.app.ID)
 	estMem := entry.state.EstimatedMemMB
+	if measuredMem > 0 {
+		estMem = measuredMem
+	}
 	if entry.memOverrideMB > 0 {
 		estMem = entry.memOverrideMB
 	}
 
+	quiet := inQuietHours(entry.sleepSchedule, now)
+	effectiveIdle := entry.idleTimeout
+	if quiet && effectiveIdle > 2*time.Minute {
+		effectiveIdle = 2 * time.Minute
+	}
+
 	var idleRem int64
 	if entry.status == model.StatusUp && !entry.pinned && entry.openConnections <= 0 {
-		rem := entry.idleTimeout - now.Sub(entry.lastActiveAt)
+		rem := effectiveIdle - now.Sub(entry.lastActiveAt)
 		if rem > 0 {
 			idleRem = int64(rem.Seconds())
 		}
@@ -851,12 +946,16 @@ func (c *Controller) pushStoreLocked(entry *managedEntry) {
 		IdleTimeoutSec:   int64(entry.idleTimeout.Seconds()),
 		IdleRemainingSec: idleRem,
 		Pinned:           entry.pinned,
+		PinnedUntil:      entry.pinnedUntil,
+		SleepSchedule:    entry.sleepSchedule,
+		InQuietHours:     quiet,
 		LastActiveAt:     &lastActive,
 		SleepingSince:    entry.sleepingSince,
 		WakingSince:      entry.wakingSince,
 		WakePhase:        entry.state.WakePhase,
 		WakeError:        entry.wakeError,
 		EstimatedMemMB:   estMem,
+		MeasuredMemMB:    measuredMem,
 	}
 
 	var override model.AppStatus
@@ -976,4 +1075,62 @@ func parseServiceMeta(app model.App) (string, string, string) {
 		port = tport
 	}
 	return ns, svcName, port
+}
+
+// inQuietHours checks whether now falls inside a "HH:MM-HH:MM" (or "HH:MM-HH:MM@TZ") daily quiet window.
+func inQuietHours(schedule string, now time.Time) bool {
+	trimmed := strings.TrimSpace(schedule)
+	if trimmed == "" {
+		return false
+	}
+
+	loc := time.Local
+	if win, tz, hasTZ := strings.Cut(trimmed, "@"); hasTZ {
+		trimmed = strings.TrimSpace(win)
+		if loaded, err := time.LoadLocation(strings.TrimSpace(tz)); err == nil {
+			loc = loaded
+		}
+	}
+
+	startStr, endStr, ok := strings.Cut(trimmed, "-")
+	if !ok {
+		return false
+	}
+	startMin, ok1 := parseClockMinutes(startStr)
+	endMin, ok2 := parseClockMinutes(endStr)
+	if !ok1 || !ok2 || startMin == endMin {
+		return false
+	}
+
+	localNow := now.In(loc)
+	curMin := localNow.Hour()*60 + localNow.Minute()
+	if startMin < endMin {
+		return curMin >= startMin && curMin < endMin
+	}
+	// Midnight-wrapping window (e.g. 23:00-07:00).
+	return curMin >= startMin || curMin < endMin
+}
+
+func parseClockMinutes(raw string) (int, bool) {
+	hStr, mStr, ok := strings.Cut(strings.TrimSpace(raw), ":")
+	if !ok {
+		return 0, false
+	}
+	h, err1 := strconv.Atoi(hStr)
+	m, err2 := strconv.Atoi(mStr)
+	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return 0, false
+	}
+	return h*60 + m, true
+}
+
+func formatShortDuration(d time.Duration) string {
+	sec := int64(d.Seconds())
+	if sec%3600 == 0 {
+		return fmt.Sprintf("%dh", sec/3600)
+	}
+	if sec%60 == 0 {
+		return fmt.Sprintf("%dm", sec/60)
+	}
+	return fmt.Sprintf("%ds", sec)
 }

@@ -17,7 +17,14 @@ type Config struct {
 	DiscoveryMode    DiscoveryMode
 	StaticConfigPath string
 	HealthCheck      HealthCheckConfig
+	Metrics          MetricsConfig
 	Sleep            SleepConfig
+}
+
+// MetricsConfig controls live node and pod telemetry polling from metrics-server.
+type MetricsConfig struct {
+	Enabled  bool
+	Interval time.Duration
 }
 
 // SleepConfig controls the optional Wake-on-HTTP & Auto-Sleep controller.
@@ -64,6 +71,10 @@ func Load() Config {
 			Interval:           parseDurationOrDefault(os.Getenv("HEALTH_CHECK_INTERVAL"), 30*time.Second),
 			Timeout:            parseDurationOrDefault(os.Getenv("HEALTH_CHECK_TIMEOUT"), 3*time.Second),
 			InsecureSkipVerify: parseBoolOrDefault(os.Getenv("HEALTH_CHECK_INSECURE_SKIP_VERIFY"), true),
+		},
+		Metrics: MetricsConfig{
+			Enabled:  parseBoolOrDefault(os.Getenv("METRICS_ENABLED"), true),
+			Interval: parseDurationOrDefault(os.Getenv("METRICS_INTERVAL"), 15*time.Second),
 		},
 		Sleep: SleepConfig{
 			Enabled:            parseBoolOrDefault(os.Getenv("SLEEP_ENABLED"), false),

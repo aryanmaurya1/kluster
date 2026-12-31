@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/aryanmaurya1/kluster/internal/model"
 	"github.com/aryanmaurya1/kluster/internal/sleep"
@@ -18,13 +19,17 @@ import (
 )
 
 type stubSleepController struct {
-	publicURL string
-	awake     bool
-	managed   bool
-	app       model.App
-	wokeIDs   []string
-	sleptIDs  []string
-	pinned    map[string]bool
+	publicURL    string
+	awake        bool
+	managed      bool
+	app          model.App
+	wokeIDs      []string
+	sleptIDs     []string
+	pinned       map[string]bool
+	pinDur       map[string]time.Duration
+	idleUpdated  map[string]time.Duration
+	sleptGroup   string
+	sleptAll     bool
 }
 
 func (s *stubSleepController) PublicURL() string { return s.publicURL }
@@ -47,12 +52,30 @@ func (s *stubSleepController) Sleep(_ context.Context, appID string) error {
 	return nil
 }
 
-func (s *stubSleepController) SetPin(appID string, pinned bool) error {
+func (s *stubSleepController) SetPin(appID string, pinned bool, duration time.Duration) error {
 	if s.pinned == nil {
 		s.pinned = make(map[string]bool)
 	}
+	if s.pinDur == nil {
+		s.pinDur = make(map[string]time.Duration)
+	}
 	s.pinned[appID] = pinned
+	s.pinDur[appID] = duration
 	return nil
+}
+
+func (s *stubSleepController) SetIdleTimeout(_ context.Context, appID string, idle time.Duration) error {
+	if s.idleUpdated == nil {
+		s.idleUpdated = make(map[string]time.Duration)
+	}
+	s.idleUpdated[appID] = idle
+	return nil
+}
+
+func (s *stubSleepController) SleepGroup(_ context.Context, group string, all bool) ([]string, []string) {
+	s.sleptGroup = group
+	s.sleptAll = all
+	return []string{s.app.ID}, nil
 }
 
 func (s *stubSleepController) SubscribeWake(appID string) (sleep.WakeProgress, <-chan sleep.WakeProgress, func(), error) {
